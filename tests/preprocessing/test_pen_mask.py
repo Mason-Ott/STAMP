@@ -35,13 +35,13 @@ def test_a_blue_stroke_is_found_with_its_edge_and_tissue_is_left_alone():
     assert not ink[:30].any()
 
 
-def test_a_red_ring_is_found_and_so_is_what_is_inside_it():
+def test_a_red_ring_is_found_but_the_tissue_inside_it_is_kept():
     pic = picture()
     pic[40:44, 40:120] = pic[116:120, 40:120] = (210, 20, 20)
     pic[40:120, 40:44] = pic[40:120, 116:120] = (210, 20, 20)
     ink = colour_ink_mask(pic, dilation_cells=0)
     assert ink[40:44, 50:110].all()
-    assert ink[80, 80]  # filled: the ring is one region
+    assert not ink[50:110, 50:110].any()
 
 
 def test_a_slide_without_pen_has_no_ink():

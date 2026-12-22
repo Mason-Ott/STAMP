@@ -125,8 +125,6 @@ def test_prepare_tile_sets_the_background_to_white():
 
 
 def test_extract_time_settings_are_validated(make_configs):
-    with pytest.raises(ValueError, match="white"):
-        FiltersConfig(mask_fill="black")
     with pytest.raises(ValueError, match="sample_then_extract"):
         make_configs(order="extract_then_sample", filters={"mask_background": True})
 
@@ -134,6 +132,10 @@ def test_extract_time_settings_are_validated(make_configs):
 def test_configs_and_bags_recorded_with_the_removed_settings_still_load():
     assert FiltersConfig(pen={}, pen_after_stain=[]).tag == FiltersConfig(pen={}).tag
     assert SamplingConfig(n_tiles=4, spare_tiles=0).tag == SamplingConfig(n_tiles=4).tag
+    old_white = FiltersConfig(pen_mask={}, mask_fill="white")
+    assert "mask_fill" not in old_white.model_dump()
+    with pytest.raises(ValueError, match="mask_fill was removed"):
+        FiltersConfig(mask_fill="black")
     with pytest.raises(ValueError, match="pen_after_stain was removed"):
         FiltersConfig(pen={}, pen_after_stain=["black pen"])
     with pytest.raises(ValueError, match="spare_tiles was removed"):
@@ -142,16 +144,6 @@ def test_configs_and_bags_recorded_with_the_removed_settings_still_load():
     assert _sampling_from_json(old % 0).n_unique == 4
     with pytest.raises(ValueError, match="spare"):
         _sampling_from_json(old % 2)
-
-
-def test_results_masked_with_black_are_not_mixed_with_white_ones():
-    white = FiltersConfig(pen_mask={}).model_dump(mode="json")
-    assert _filters_identity(white) != _filters_identity({**white, "mask_fill": "black"})
-    before_the_setting = {k: v for k, v in white.items() if k != "mask_fill"}
-    assert _filters_identity(white) != _filters_identity(before_the_setting)
-    # nothing is masked: the fill never mattered
-    pen = FiltersConfig(pen={}).model_dump(mode="json")
-    assert _filters_identity(pen) == _filters_identity({**pen, "mask_fill": "black"})
 
 
 def test_the_glass_settings_are_part_of_a_slide_level_stain():

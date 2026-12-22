@@ -12,7 +12,7 @@ across tile borders and into its pale, thin ends:
   tinted tissue and ink over tissue (blue shifted against the slide's own tissue)
   only near ink already found;
 * red ink: strict seeds (red far above green and blue), grown through a looser red
-  test, with the area inside a ring filled;
+  test (only the ink: tissue inside a ring is kept);
 * then closed (gaps in a stroke), small holes filled, and dilated by
   `dilation_cells`, so the faint edge of a stroke is covered.
 
@@ -125,8 +125,7 @@ def red_ink(rgb: npt.NDArray[np.uint8]) -> npt.NDArray[np.bool_]:
     seed = _seeds(ndimage.binary_opening((r / (g + b) > 5) & lit))
     weak = (b < 0.6 * r) & (g < 0.6 * r) & (r > 60) & notglass
     core = ndimage.binary_propagation(seed, mask=weak | seed)
-    core = ndimage.binary_closing(core, iterations=4) | core
-    return ndimage.binary_fill_holes(core)  # a ring drawn round a lesion
+    return _close_and_fill(core, fill_holes_under=400)
 
 
 def _close_and_fill(

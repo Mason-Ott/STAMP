@@ -234,15 +234,10 @@ class FiltersConfig(BaseModel):
     (glass around and between tissue), not background enclosed by tissue such as
     gland lumens or pale areas inside a tumour. Only changes the extract step."""
 
-    mask_fill: Literal["white"] = "white"
-    """Masked pixels (`mask_background`, `pen_mask`) are always white, what glass
-    looks like: black made the features worse. Kept as a setting so it is recorded
-    with a run and results made with black are not mixed in."""
-
     stain_tissue_only: bool = False
     """Estimate the stain on tissue pixels only (background found as for
-    `mask_background`) but leave every pixel as it is: nothing is set to
-    `mask_fill`. Isolates the effect of the stain estimate from that of the
+    `mask_background`) but leave every pixel as it is: nothing is
+    masked. Isolates the effect of the stain estimate from that of the
     masks. Ignored if `mask_background` is on. Needs order: sample_then_extract."""
 
     pen_mask: PenMaskRule | None = None
@@ -257,6 +252,7 @@ class FiltersConfig(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _retired(cls, settings: Any) -> Any:
+        settings = _drop_retired(settings, "mask_fill", "white")  # always white now
         return _drop_retired(settings, "pen_after_stain", [])
 
     @model_validator(mode="after")
@@ -293,7 +289,7 @@ class FiltersConfig(BaseModel):
         # Left out at 0 so the tags (and shared folders) of runs made before the
         # setting existed stay the same.
         # only act in the extract step
-        exclude = {"mask_background", "mask_hole_px", "pen_mask", "mask_fill", "stain_tissue_only", "mask_outer_only"}
+        exclude = {"mask_background", "mask_hole_px", "pen_mask", "stain_tissue_only", "mask_outer_only"}
         if self.pen_dilation == 0:
             exclude.add("pen_dilation")
         if self.pen_grow is None:

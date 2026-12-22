@@ -568,6 +568,8 @@ def _filters_identity(filters: dict[str, Any] | None) -> dict[str, Any] | None:
     ):
         return None
     identity = dict(filters)
+    # Masks are always white since tiling version 2, which tells older runs apart.
+    identity.pop("mask_fill", None)
     for key, default in (
         ("pen_dilation", 0),
         ("pen_grow", None),
@@ -580,12 +582,6 @@ def _filters_identity(filters: dict[str, Any] | None) -> dict[str, Any] | None:
     ):
         if identity.get(key, default) == default:
             identity.pop(key, None)
-    # Only matters if something is masked. Configs without it are from when masked
-    # pixels were black.
-    masks = "mask_background" in identity or "pen_mask" in identity
-    fill = identity.pop("mask_fill", "black")
-    if masks:
-        identity["mask_fill"] = fill
     if "mask_background" not in identity and "stain_tissue_only" not in identity:
         identity.pop("mask_hole_px", None)
     return identity
