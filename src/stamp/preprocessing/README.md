@@ -118,6 +118,7 @@ pipeline:
 - **`filters.min_he_fraction`** removes tiles in which less than this share of pixels is
   pink/red/purple (grey, black, blue/green-only and glass tiles have ~0, tumour tiles mostly > 0.5; 0.1
   removes about 4% of ordinary tiles). `min_tissue` counts any non-white pixel as tissue.
+
 ## Tile-quality rules
 
 Artefact tiles (smears, flat fluid, washes, fibres, heavy ink) are removed by a few named thresholds on the

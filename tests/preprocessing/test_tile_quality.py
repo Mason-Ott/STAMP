@@ -136,23 +136,100 @@ def test_max_white_turns_white_tiles_into_padding_rows(make_configs, fake_models
         make_configs,
         fake_models,
         "keepall",
-        sampling={"n_tiles": 4},
+        sampling={"enabled": False},
         filters={"max_white": 1.0},
     )
     pre, cfg = run(
         make_configs,
         fake_models,
         "dropall",
-        sampling={"n_tiles": 4},
-        filters={"max_white": 0.0001},
+        sampling={"enabled": False},
+        filters={"max_white": 0.6},
     )
     kept = read_folder(layout_for(pre0, base).training_bags)
     dropped = read_folder(layout_for(pre, cfg).training_bags)
     assert set(kept) == set(dropped)
     for key, bag in dropped.items():
-        assert len(bag) == len(kept[key]) == 4  # rows stay, so bags keep their size
-        assert (
-            kept[key].mask.sum() > dropped[key].mask.sum()
-        )  # some tile is at least 0.01 % near-white
+        assert len(bag) == len(kept[key])  # rows stay, so bags keep their size
+        assert bag.mask.any()
         assert not bag.feats[~bag.mask].any()  # dropped rows have zero features
+    n_dropped = sum(int((~bag.mask).sum()) for bag in dropped.values())
+    assert n_dropped > 0 and all(bag.mask.all() for bag in kept.values())
     assert prepare_run(pre, cfg)
+
+
+def test_a_bag_with_only_white_tiles_is_an_error(monkeypatch):
+    from types import SimpleNamespace
+
+    from stamp.preprocessing.data.bags import Bag, SlideInfo
+    from stamp.preprocessing.steps import extract
+
+    monkeypatch.setattr(
+        extract,
+        "_run_model",
+        lambda *_: (np.ones((2, 3), np.float16), 0, np.array([True, True])),
+    )
+    info = SlideInfo("s", "s.svs", 0.5, 9000, 9000, "cache.zip", n_tiles=2)
+    coords = np.array([[0.0, 0.0], [256.0, 0.0]])
+    bag = Bag.for_slide(info, coords, tile_size_um=256.0, tile_size_px=224)
+    settings = ExtractionSettings(
+        device="cpu", batch_size=1, num_workers=0, max_white=0.9
+    )
+    with pytest.raises(ValueError, match="every tile"):
+        extract.extract_features(bag, SimpleNamespace(identifier="x"), settings)
+
+
+def test_dropped_tiles_never_reach_training_or_the_slide_encoders(tmp_path):
+    import h5py
+    import torch
+
+    from stamp.encoding.encoder import Encoder
+    from stamp.modeling.data import BagDataset
+
+    path = tmp_path / "bag.h5"
+    with h5py.File(path, "w") as f:
+        f["feats"] = np.array([[1.0, 1], [0, 0], [3, 3]], np.float32)
+        f["coords"] = np.array([[0.0, 0], [256, 0], [512, 0]])
+        f["mask"] = np.array([True, False, True])
+        f.attrs.update(
+            extractor="conch1_5", unit="um", tile_size_um=256.0, tile_size_px=224
+        )
+    dataset = BagDataset(
+        bags=[[path]],
+        bag_size=None,
+        ground_truths=torch.tensor([[1]]),
+        transform=None,
+    )
+    feats, coords, n, _ = dataset[0]
+    assert feats[:, 0].tolist() == [1, 3] and coords[:, 0].tolist() == [0, 512]
+    assert n == 2
+
+    class Reader:
+        precision = torch.float32
+
+    feats, info, _ = Encoder._read_h5(Reader(), str(path))
+    assert feats[:, 0].tolist() == [1, 3] and info.coords_um[:, 0].tolist() == [0, 512]
+
+
+def test_the_tile_table_has_the_final_reasons(monkeypatch):
+    from stamp.preprocessing.data.bags import Bag, SlideInfo
+    from stamp.preprocessing.steps import filtering
+
+    ink = Image.fromarray(np.full((64, 64, 3), (20, 30, 230), np.uint8))
+    clean = tissue(size=64)
+
+    class Reader:
+        def read(self, _, position):
+            return ink if position[0] == 0 else clean
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(filtering, "TileReader", Reader)
+    info = SlideInfo("s", "s.svs", 0.5, 9000, 9000, "cache.zip", n_tiles=4)
+    coords = np.array([[i * 256.0, 0.0] for i in range(4)])
+    bag = Bag.for_slide(info, coords, tile_size_um=256.0, tile_size_px=64)
+    table: list = []
+    kept, _ = filtering.filter_bag(bag, FiltersConfig(pen={}, pen_dilation=1), table)
+    assert [row["reason"] for row in table] == ["blue pen", "pen dilation", "", ""]
+    assert len(kept) == 2

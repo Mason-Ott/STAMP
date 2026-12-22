@@ -2,6 +2,7 @@ import logging
 import os
 import re
 from abc import ABC, abstractmethod
+from dataclasses import replace
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import cast
@@ -14,7 +15,7 @@ from tqdm import tqdm
 
 import stamp
 from stamp.encoding.config import EncoderName
-from stamp.modeling.data import CoordsInfo, get_coords, read_table
+from stamp.modeling.data import CoordsInfo, get_coords, read_table, valid_rows
 from stamp.preprocessing.config import ExtractorName
 from stamp.types import DeviceLikeType, PandasLabel
 from stamp.utils.cache import get_processing_code_hash
@@ -192,6 +193,9 @@ class Encoder(ABC):
             # torch.from_numpy avoids a redundant data copy vs torch.tensor(array)
             feats: Tensor = torch.from_numpy(feats_ds[()]).to(dtype=self.precision)
             coords: CoordsInfo = get_coords(f)
+            if (valid := valid_rows(f)) is not None:
+                feats = feats[torch.from_numpy(valid)]
+                coords = replace(coords, coords_um=coords.coords_um[valid])
             extractor: str = f.attrs.get("extractor", "")
             if extractor == "":
                 raise ValueError(

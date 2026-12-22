@@ -84,7 +84,7 @@ def filter_bag(
     """`bag` (one slide) without the tiles the filters remove, and the removed
     rows of `bag` by reason (only reasons that removed something). With `table`,
     one dict per tile is appended to it: x, y (slide coordinates, um), the reason
-    ('' if kept; before growing/dilating pen) and the measurements taken for it."""
+    ('' if kept) and the measurements taken for it."""
     (slide,) = bag.slides
     if slide.cache_file is None:
         raise ValueError(f"{slide.slide_id}: filtering needs the slide's tile cache")
@@ -135,6 +135,9 @@ def filter_bag(
             bag.coords_slide,
             reach_um=filters.pen_dilation * bag.tile_size_um,
         )
+    if table is not None:
+        for row, reason in zip(table, reasons, strict=True):
+            row["reason"] = reason or ""
     reason_of = np.array([r or "" for r in reasons])
     keep = np.flatnonzero(reason_of == "")
     removed = {

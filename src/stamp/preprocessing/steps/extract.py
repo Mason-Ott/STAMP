@@ -130,6 +130,10 @@ def extract_features(
         # tiles that came out (nearly) white are padding rows: not valid, all-zero features
         mask = bag.mask.copy()
         mask[bag.mask] = ~blank[lookup]
+        if not mask.any():
+            raise ValueError(
+                f"every tile is {settings.max_white:.0%} or more white after masking"
+            )
         feats[~mask] = 0
         _logger.info(
             f"{bag.patient.group_key if bag.patient else bag.slides[0].slide_id}: "

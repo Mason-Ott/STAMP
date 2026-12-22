@@ -632,8 +632,11 @@ class BagDataset(Dataset[tuple[_Bag, _Coordinates, BagSize, _EncodedTarget]]):
                     )
                 arr = embeddings_obj[()]  # your Kronos files
 
+            bag_coords_um = get_coords(h5).coords_um
+            if (valid := valid_rows(h5)) is not None:
+                arr, bag_coords_um = arr[valid], bag_coords_um[valid]
             feats.append(torch.from_numpy(arr))
-            coords_um.append(torch.from_numpy(get_coords(h5).coords_um))
+            coords_um.append(torch.from_numpy(bag_coords_um))
 
         feats = torch.concat(feats).float()
         coords_um = torch.concat(coords_um).float()
@@ -742,6 +745,17 @@ class CoordsInfo:
                 "tile size in pixels is not available. Please reextract them using `stamp preprocess`."
             )
         return SlideMPP(self.tile_size_um / self.tile_size_px)
+
+
+def valid_rows(feature_h5: h5py.File) -> np.ndarray | None:
+    """Which rows are real tiles, for bags of the preprocessing pipeline: the others
+    are padding, or tiles dropped at extraction, with all-zero features. None if every
+    row is (also for plain STAMP feature files, which have no mask)."""
+    mask = feature_h5.get("mask")
+    if not isinstance(mask, h5py.Dataset):
+        return None
+    valid = mask[()].astype(bool)
+    return None if valid.all() else valid
 
 
 def get_coords(feature_h5: h5py.File) -> CoordsInfo:
