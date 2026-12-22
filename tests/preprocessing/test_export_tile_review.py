@@ -1,0 +1,69 @@
+"""The export for the QuPath tile-review extension shows what the pipeline does."""
+
+import csv
+import io
+import json
+import subprocess
+import sys
+from pathlib import Path
+from zipfile import ZipFile
+
+import numpy as np
+import openslide
+import yaml
+from PIL import Image
+
+from stamp.preprocessing.slides.tile_cache import read_tile_positions
+
+SCRIPT = Path(__file__).parents[2] / "scripts" / "export_tile_review.py"
+
+
+def test_export(dataset, make_configs, tmp_path) -> None:
+    pre, cfg = make_configs(filters={"min_he_fraction": 0.5})
+    slide_path = dataset.wsi_dir / "S3.tiff"
+    config = tmp_path / "config.yaml"
+    config.write_text(
+        yaml.safe_dump(
+            {
+                "preprocessing": pre.model_dump(mode="json"),
+                "pipeline": cfg.model_dump(mode="json"),
+            }
+        )
+    )
+    command = [sys.executable, SCRIPT, "--config", config, "--workers", "2"]
+    subprocess.run([*command, "--out-dir", tmp_path / "review", "S3"], check=True)
+
+    folder = tmp_path / "review" / "S3"
+    manifest = json.loads((folder / "manifest.json").read_text())
+    rows = list(csv.DictReader((folder / "tiles.csv").open()))
+    assert (manifest["width"], manifest["height"]) == (1024, 1024)
+    assert manifest["tile_px"] == 128
+    assert len(rows) == manifest["columns"] * manifest["rows"] == 64
+    assert sum(manifest["counts"].values()) == 64
+
+    status = {(int(r["col"]), int(r["row"])): r["status"] for r in rows}
+    # The tiles with a result are exactly those the tiler kept. Of the synthetic tissue
+    # that is the rim: noise has no edges at the low resolution the tiler looks at.
+    (cache,) = dataset.cache_dir.glob("S3.*.zip")
+    cached = {(round(x / 64), round(y / 64)) for x, y in read_tile_positions(cache)}
+    assert {k for k, v in status.items() if v == "low H&E colour"} == cached
+    assert {v for k, v in status.items() if k not in cached} == {
+        "background: no texture"
+    }
+
+    # Every tile with an image has its row filled in, and the other way round
+    with (
+        ZipFile(folder / "final.zip") as finals,
+        ZipFile(folder / "masks.zip") as masks,
+    ):
+        with_image = {f"{r['col']}_{r['row']}" for r in rows if r["normalised"]}
+        assert {Path(n).stem for n in finals.namelist()} == with_image
+        assert {Path(n).stem for n in masks.namelist()} == with_image
+        final = Image.open(io.BytesIO(finals.read("3_2.jpg")))
+    assert Image.open(folder / "overview.png").size == (8 * 32, 8 * 32)
+
+    # Without masking or stain normalisation the final tile is the slide at that place
+    slide = openslide.open_slide(slide_path)
+    raw = slide.read_region((3 * 128, 2 * 128), 0, (128, 128)).convert("RGB")
+    raw = np.asarray(raw.resize(final.size, Image.BOX), float)
+    assert abs(np.asarray(final, float) - raw).mean() < 15
