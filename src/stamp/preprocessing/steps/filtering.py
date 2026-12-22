@@ -270,6 +270,7 @@ def _save_tile_table(output: Path, table: list[dict]) -> None:
         import csv
 
         columns = list(dict.fromkeys(k for row in table for k in row))
+        output.parent.mkdir(parents=True, exist_ok=True)
         with open(output, "w", newline="") as f:
             writer = csv.DictWriter(f, fieldnames=columns, restval="")
             writer.writeheader()
