@@ -17,11 +17,12 @@ slides go. Every other section removes all slides it names.
 
 import argparse
 import csv
+import os
 import re
 from collections import defaultdict
 from pathlib import Path
 
-ROOT = Path("/csse/research/cancerimages/CRC_Dataset")
+ROOT = Path(os.environ.get("STAMP_DATASET_ROOT", "."))  # dataset folder (set STAMP_DATASET_ROOT)
 PIPELINE = ROOT / "patient_pipeline"
 EXTRACTOR = "conch1_5"
 DUPLICATES = "duplicates"

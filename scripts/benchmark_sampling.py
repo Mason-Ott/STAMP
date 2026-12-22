@@ -42,7 +42,7 @@ from pathlib import Path
 
 import yaml
 
-ROOT = Path("/csse/research/cancerimages/CRC_Dataset")
+ROOT = Path(os.environ.get("STAMP_DATASET_ROOT", "."))  # dataset folder (set STAMP_DATASET_ROOT)
 CLEAN = ROOT / "patient_pipeline" / "sampling_comparison_clean"
 TILING = "256um_224px_d82e0c"
 STRATEGIES = [

@@ -161,3 +161,5 @@ cython_debug/
 # OS files
 .DS_Store
 Thumbs.db
+# Local benchmark results (machine details, slide lists)
+/benchmarks/
