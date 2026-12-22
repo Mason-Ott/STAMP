@@ -17,6 +17,7 @@ from stamp.distributed.config import CoordinationConfig, WorkersConfig
 from stamp.encoding.config import EncoderName
 from stamp.preprocessing.slides.filters import PenGrowRule, PenRule
 from stamp.preprocessing.slides.pen_mask import PenMaskRule
+from stamp.preprocessing.slides.tile_quality import TileQualityRule
 from stamp.preprocessing.stain import StainMethod
 
 
@@ -214,6 +215,16 @@ class FiltersConfig(BaseModel):
     have almost no such pixels (about 0-0.02), tumour and stroma tiles mostly more
     than 0.5. 0.1 removes about 4% of ordinary bag tiles."""
 
+    tile_quality: TileQualityRule | None = None
+    """Remove artefact tiles: black ink, smears, flat fluid, dark or red washes, black fibres and heavy
+    blue/teal ink (see `TileQualityRule`). `tile_quality: {}` uses the defaults. Measured on the raw tile, so
+    it can be combined with `min_he_fraction` (which then also removes mostly-empty tiles)."""
+
+    max_white: float | None = Field(default=None, gt=0.0, le=1.0)
+    """Drop tiles whose image, as the model sees it (after the masks and stain normalisation), is at least this
+    share near-white (all channels above 235), e.g. a slide-level pen mask that blanked the tile. Dropped tiles
+    stay in the bag as padding rows (mask false, zero features). Needs order: sample_then_extract."""
+
     background_cutoff: int = Field(default=220, gt=0, lt=256)
     """A pixel is tissue if its grey value (0-255) is below this."""
 
@@ -270,6 +281,7 @@ class FiltersConfig(BaseModel):
             self.mask_background
             or self.stain_tissue_only
             or self.pen_mask is not None
+            or self.max_white is not None
         )
 
     @property
@@ -278,6 +290,7 @@ class FiltersConfig(BaseModel):
             self.pen is not None
             or self.min_tissue is not None
             or self.min_he_fraction is not None
+            or self.tile_quality is not None
         )
 
     @property
@@ -289,7 +302,9 @@ class FiltersConfig(BaseModel):
         # Left out at 0 so the tags (and shared folders) of runs made before the
         # setting existed stay the same.
         # only act in the extract step
-        exclude = {"mask_background", "mask_hole_px", "pen_mask", "stain_tissue_only", "mask_outer_only"}
+        exclude = {"mask_background", "mask_hole_px", "pen_mask", "stain_tissue_only", "mask_outer_only", "max_white"}
+        if self.tile_quality is None:
+            exclude.add("tile_quality")
         if self.pen_dilation == 0:
             exclude.add("pen_dilation")
         if self.pen_grow is None:

@@ -118,6 +118,39 @@ pipeline:
 - **`filters.min_he_fraction`** removes tiles in which less than this share of pixels is
   pink/red/purple (grey, black, blue/green-only and glass tiles have ~0, tumour tiles mostly > 0.5; 0.1
   removes about 4% of ordinary tiles). `min_tissue` counts any non-white pixel as tissue.
+## Tile-quality rules
+
+Artefact tiles (smears, flat fluid, washes, fibres, heavy ink) are removed by a few named thresholds on the
+raw tile, so every removal has one reason and one number. Defaults come from reviewing the top-attributed tiles
+of the 219-patient LNM set; none removed a tile it should keep in the sample checked. A complete example is
+`docs/tile-quality-config.yaml`.
+
+```yaml
+filters:
+  min_he_fraction: 0.2        # at least 20% pink/purple pixels (mostly-empty glass is dropped)
+  tile_quality: {}            # the rules below, at their defaults; set a threshold to null to turn it off
+  pen_mask: {blue_teal: true} # also whiten blue/teal ink found per tile (needs sample_then_extract)
+  max_white: 0.9              # after masking: drop tiles that are 90%+ white (needs sample_then_extract)
+```
+
+| reason | measurement (raw tile) | drops tile when |
+|---|---|---|
+| `black ink` | share of very dark, near-neutral pixels | above 0.005 |
+| `blurred` | mean fine-detail energy inside the stained region (`texture`) | below 1.7 (tissue 4-20, smears 1-2.5) |
+| `flat colour` | share of pixels within 28 grey levels of the median colour (`flat`) | above 0.9 |
+| `dark wash` | 99th percentile of the brightest channel (`white_point`) | below 165 (normal 208-255) |
+| `red wash` | deep red share, purple share, green white point | red > 0.5, purple < 0.02, green p99 < 170 |
+| `blue ink` | share covered by `blue_teal_ink` | 0.45 or more (less is whitened with `pen_mask.blue_teal`) |
+| `black line` | strictly neutral very dark structure: share, length | share 0.0015 or more and 14 px long |
+
+- The filter step removes these tiles before sampling, so a sample of N tiles comes from tiles that passed. With
+  `save_visualisations`, the filter step also writes `<slide>.tiles.csv` next to the overview: one row per tile
+  (`x`, `y` in slide micrometres, `reason`, and the measurements taken) for inspecting decisions in other tools.
+- `filters.max_white` is judged on the tile as the model sees it. A tile it drops stays in the bag as a padding row
+  (`mask` false, zero features), so bag sizes and tile indices do not change. A slide-level pen mask can blank a whole
+  tile that looks like tissue in the raw image; no check on the raw tile finds that.
+- None of these settings change the identity of existing runs when they are off.
+
 ## Outputs: experiments and runs
 
 Results are organised as `<output_dir>/<experiment>/<run>/`. An **experiment** is

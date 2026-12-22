@@ -39,6 +39,7 @@ from stamp.preprocessing.slides.pen_mask import (
     black_ink,
     slide_pen_mask,
 )
+from stamp.preprocessing.slides.tile_quality import blue_teal_ink, white_share
 from stamp.preprocessing.slides.tile_cache import TilePosition, TileReader
 from stamp.preprocessing.stain import (
     Macenko,
@@ -81,6 +82,8 @@ class ExtractionSettings:
     """slide scope: how red blood cells are treated (see `StainConfig.rbc`)."""
     rbc_reference: Path | None = None
     """rbc "normalise": the image whose red blood cells are the target colour."""
+    max_white: float | None = None
+    """Tiles whose prepared image is at least this share near-white become padding rows (see `FiltersConfig.max_white`)."""
 
 
 def run(
@@ -106,7 +109,7 @@ def extract_features(
         raise ValueError("bag has no tiles to extract features from")
 
     locations = _tile_locations(bag, rows)
-    distinct_feats, n_stain_failed = _run_model(
+    distinct_feats, n_stain_failed, blank = _run_model(
         extractor,
         locations,
         settings,
@@ -122,9 +125,20 @@ def extract_features(
 
     feats = np.zeros((len(bag), distinct_feats.shape[1]), dtype=distinct_feats.dtype)
     feats[bag.mask] = distinct_feats[lookup]
+    mask = bag.mask
+    if settings.max_white is not None and blank.any():
+        # tiles that came out (nearly) white are padding rows: not valid, all-zero features
+        mask = bag.mask.copy()
+        mask[bag.mask] = ~blank[lookup]
+        feats[~mask] = 0
+        _logger.info(
+            f"{bag.patient.group_key if bag.patient else bag.slides[0].slide_id}: "
+            f"{int(blank.sum())} of {len(rows)} tiles are {settings.max_white:.0%} or more white after masking and were dropped"
+        )
     stain = settings.stain_method if settings.stain_method != "none" else None
     return dataclasses.replace(
         bag,
+        mask=mask,
         feats=feats,
         extractor=str(extractor.identifier),
         stain=stain,
@@ -191,7 +205,8 @@ def prepare_tile(
         )
     if settings.pen_mask is not None:
         black = black_ink(np.asarray(tile), settings.pen_mask)
-        for found in (ink, black):
+        blue = blue_teal_ink(tile) if settings.pen_mask.blue_teal else None
+        for found in (ink, black, blue):
             if found is not None and found.any():
                 background = found if background is None else background | found
     normalised = True
@@ -234,9 +249,10 @@ def _run_model(
     settings: ExtractionSettings,
     pen_masks: dict[str, SlidePenMask | None] | None = None,
     tile_size_px: int = 224,
-) -> tuple[npt.NDArray[np.float16], int]:
+) -> tuple[npt.NDArray[np.float16], int, npt.NDArray[np.bool_]]:
     """Features for each location, in order, as float16 (as STAMP stores them),
-    and how many tiles the stain normaliser had to leave raw."""
+    how many tiles the stain normaliser had to leave raw, and which tiles are
+    `max_white` or more white as the model sees them (all False when it is off)."""
     dataset = _TileImages(
         locations,
         extractor.transform,
@@ -253,16 +269,17 @@ def _run_model(
         shuffle=False,
         pin_memory=settings.device.startswith("cuda"),
     )
-    batches = []
+    batches, blank = [], []
     n_failed = 0
     try:
         with torch.inference_mode():
-            for tiles, normalised in loader:
+            for tiles, normalised, white in loader:
                 n_failed += int((~normalised).sum())
+                blank.append(white)
                 batches.append(extractor.model(tiles.to(settings.device)).half().cpu())
     finally:
         dataset.close()
-    return torch.cat(batches).numpy(), n_failed
+    return torch.cat(batches).numpy(), n_failed, torch.cat(blank).numpy()
 
 
 class _TileImages(Dataset):
@@ -307,7 +324,11 @@ class _TileImages(Dataset):
             self._settings,
             ink,
         )
-        return self._transform(tile), normalised
+        too_white = (
+            self._settings.max_white is not None
+            and white_share(tile) >= self._settings.max_white
+        )
+        return self._transform(tile), normalised, too_white
 
     def close(self) -> None:
         self._reader.close()

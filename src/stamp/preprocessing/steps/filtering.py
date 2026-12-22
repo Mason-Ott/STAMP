@@ -32,6 +32,7 @@ from stamp.preprocessing.slides.filters import (
     weak_pen_kinds,
 )
 from stamp.preprocessing.slides.tile_cache import TileReader
+from stamp.preprocessing.slides.tile_quality import measure, reason as quality_reason
 from stamp.preprocessing.steps.sample import tissue_fraction
 
 _logger = logging.getLogger("stamp")
@@ -58,8 +59,11 @@ def run(
     """Step entry point. `inputs` holds the slide's tile positions."""
     (positions_file,) = inputs
     bag = read_bag(positions_file, with_feats=False)
-    filtered, removed = filter_bag(bag, settings.filters)
+    table: list[dict] | None = [] if settings.overview_dir is not None else None
+    filtered, removed = filter_bag(bag, settings.filters, table)
     write_bag(output, filtered)
+    if table:
+        _save_tile_table(settings.overview_dir / f"{slide.file_stem}.tiles.csv", table)
 
     counts = {reason: len(rows) for reason, rows in removed.items()}
     _logger.info(
@@ -74,9 +78,13 @@ def run(
         )
 
 
-def filter_bag(bag: Bag, filters: FiltersConfig) -> tuple[Bag, dict[str, np.ndarray]]:
+def filter_bag(
+    bag: Bag, filters: FiltersConfig, table: list[dict] | None = None
+) -> tuple[Bag, dict[str, np.ndarray]]:
     """`bag` (one slide) without the tiles the filters remove, and the removed
-    rows of `bag` by reason (only reasons that removed something)."""
+    rows of `bag` by reason (only reasons that removed something). With `table`,
+    one dict per tile is appended to it: x, y (slide coordinates, um), the reason
+    ('' if kept; before growing/dilating pen) and the measurements taken for it."""
     (slide,) = bag.slides
     if slide.cache_file is None:
         raise ValueError(f"{slide.slide_id}: filtering needs the slide's tile cache")
@@ -88,7 +96,10 @@ def filter_bag(bag: Bag, filters: FiltersConfig) -> tuple[Bag, dict[str, np.ndar
     try:
         for x, y in bag.coords_slide.tolist():
             tile = reader.read(slide.cache_file, (x, y))
-            reason = classify(tile, filters)
+            measures: dict[str, float] = {}
+            reason = classify(tile, filters, measures)
+            if table is not None:
+                table.append({"x": x, "y": y, "reason": reason or "", **measures})
             if (
                 filters.pen is not None
                 and filters.pen_grow is not None
@@ -216,8 +227,11 @@ def _dilate_pen(
     ]
 
 
-def classify(tile: Image.Image, filters: FiltersConfig) -> str | None:
-    """Why `filters` remove `tile`, or None if it stays."""
+def classify(
+    tile: Image.Image, filters: FiltersConfig, measures: dict[str, float] | None = None
+) -> str | None:
+    """Why `filters` remove `tile`, or None if it stays. If given, `measures` is filled
+    with the tile-quality measurements (when that filter is on and was reached)."""
     if (
         filters.pen is not None
         and (
@@ -242,7 +256,26 @@ def classify(tile: Image.Image, filters: FiltersConfig) -> str | None:
         and he_fraction(tile) < filters.min_he_fraction
     ):
         return LOW_COLOUR
+    if filters.tile_quality is not None:
+        found = measure(tile)
+        if measures is not None:
+            measures.update(found)
+        return quality_reason(found, filters.tile_quality)
     return None
+
+
+def _save_tile_table(output: Path, table: list[dict]) -> None:
+    """Best effort: one row per tile (x, y, reason, measurements) for looking at the filter's decisions."""
+    try:
+        import csv
+
+        columns = list(dict.fromkeys(k for row in table for k in row))
+        with open(output, "w", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=columns, restval="")
+            writer.writeheader()
+            writer.writerows(table)
+    except Exception:
+        _logger.exception(f"failed to save the tile table {output}")
 
 
 def _save_overview(

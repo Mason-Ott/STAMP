@@ -383,6 +383,7 @@ def extraction_settings(
         stain_tissue_only=cfg.filters.stain_tissue_only,
         mask_outer_only=cfg.filters.mask_outer_only,
         pen_mask=cfg.filters.pen_mask,
+        max_white=cfg.filters.max_white,
     )
 
 
@@ -565,9 +566,13 @@ def _filters_identity(filters: dict[str, Any] | None) -> dict[str, Any] | None:
         and not filters.get("mask_background", False)
         and not filters.get("stain_tissue_only", False)
         and filters.get("pen_mask") is None
+        and filters.get("tile_quality") is None
+        and filters.get("max_white") is None
     ):
         return None
     identity = dict(filters)
+    if isinstance(identity.get("pen_mask"), dict) and not identity["pen_mask"].get("blue_teal"):
+        identity["pen_mask"] = {k: v for k, v in identity["pen_mask"].items() if k != "blue_teal"}
     # Masks are always white since tiling version 2, which tells older runs apart.
     identity.pop("mask_fill", None)
     for key, default in (
@@ -579,6 +584,8 @@ def _filters_identity(filters: dict[str, Any] | None) -> dict[str, Any] | None:
         ("pen_mask", None),
         ("pen_after_stain", []),
         ("min_he_fraction", None),
+        ("tile_quality", None),
+        ("max_white", None),
     ):
         if identity.get(key, default) == default:
             identity.pop(key, None)

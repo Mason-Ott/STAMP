@@ -64,6 +64,11 @@ class PenMaskRule(BaseModel):
     black_dilation_px: int = Field(default=2, ge=0)
     """Black pixels are widened by this many tile pixels."""
 
+    blue_teal: bool = False
+    """Also mask blue and teal ink found per tile (`tile_quality.blue_teal_ink`), which the slide-level colour
+    mask leaves: faint strokes, stroke ends, specks. Pair with `tile_quality.max_blue_ink` to drop the tiles
+    where it covers most of the tile."""
+
 
 # Colour ink on the slide picture
 
