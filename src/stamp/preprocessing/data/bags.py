@@ -57,6 +57,8 @@ class SlideInfo:
     """Tiles of this slide in the bag it was first written to (before sampling)."""
 
     n_edge_tiles_dropped: int = 0
+    filtered: dict[str, int] = dataclasses.field(default_factory=dict)
+    """Tiles the `filter` step removed from this slide, by reason."""
     x_offset_um: float = 0.0
     y_offset_um: float = 0.0
     """coords = coords_slide + (x_offset_um, y_offset_um) for this slide's rows."""
@@ -81,6 +83,9 @@ class SamplingSummary:
     """Distinct real tiles after sampling (excludes repeats and zero padding)."""
     per_slide: list[int]
     """Distinct tiles taken from each slide."""
+    n_spare: int = 0
+    """Spare tiles at the end of the bag (rows after the sampled ones), for the
+    extract step to swap in for tiles it removes. 0 once extracted."""
 
 
 @dataclass(frozen=True)
@@ -97,6 +102,13 @@ class Bag:
     feats: npt.NDArray[np.floating] | None = None
     extractor: str | None = None
     sampling: SamplingSummary | None = None
+    stain: str | None = None
+    """Stain normalisation method the features were extracted with, if any."""
+    stain_failed: int = 0
+    """Distinct tiles that couldn't be normalised and went in raw."""
+    pen_after_stain_removed: int | None = None
+    """Sampled tiles the extract step removed as pen after stain normalisation (and
+    replaced from the spares where it could). None: that filter wasn't used."""
 
     def __post_init__(self) -> None:
         self._validate()
@@ -145,6 +157,22 @@ class Bag:
             tile_idx=self.tile_idx[rows],
             mask=self.mask[rows],
             feats=None if self.feats is None else self.feats[rows],
+        )
+
+    def append(self, other: "Bag") -> "Bag":
+        """This bag's rows followed by `other`'s (a bag of the same slides)."""
+        if self.slides != other.slides or (self.feats is None) != (other.feats is None):
+            raise ValueError("can only append a bag of the same slides and kind")
+        return dataclasses.replace(
+            self,
+            coords=np.concatenate([self.coords, other.coords]),
+            coords_slide=np.concatenate([self.coords_slide, other.coords_slide]),
+            slide_idx=np.concatenate([self.slide_idx, other.slide_idx]),
+            tile_idx=np.concatenate([self.tile_idx, other.tile_idx]),
+            mask=np.concatenate([self.mask, other.mask]),
+            feats=None
+            if self.feats is None or other.feats is None
+            else np.concatenate([self.feats, other.feats]),
         )
 
     def with_zero_padding(self, n_rows: int) -> "Bag":
@@ -225,6 +253,11 @@ def write_bag(path: Path, bag: Bag) -> None:
     }
     if bag.extractor is not None:
         attrs["extractor"] = bag.extractor
+    if bag.stain is not None:
+        attrs["stain"] = bag.stain
+        attrs["stain_failed"] = bag.stain_failed
+    if bag.pen_after_stain_removed is not None:
+        attrs["pen_after_stain_removed"] = bag.pen_after_stain_removed
     if bag.sampling is not None:
         attrs["sampling"] = json.dumps(dataclasses.asdict(bag.sampling))
     if bag.patient is not None:
@@ -264,6 +297,13 @@ def read_bag(path: Path, *, with_feats: bool = True) -> Bag:
             patient=_patient_from_attrs(attrs),
             extractor=_str_or_none(attrs.get("extractor")),
             sampling=SamplingSummary(**json.loads(sampling)) if sampling else None,
+            stain=_str_or_none(attrs.get("stain")),
+            stain_failed=int(attrs.get("stain_failed", 0)),
+            pen_after_stain_removed=(
+                int(attrs["pen_after_stain_removed"])
+                if "pen_after_stain_removed" in attrs
+                else None
+            ),
         )
 
 

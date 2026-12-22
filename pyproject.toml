@@ -101,6 +101,9 @@ uni = [
     "huggingface-hub==0.36.2",
     "uni @ git+https://github.com/KatherLab/uni.git@f37c299eb0bffa0e585f120974082cfec6ee6d53",
 ]
+stain = [
+    "torchstain==1.4.1",
+]
 virchow2 = [
     "huggingface-hub==0.36.2",
     "torch==2.11.0",

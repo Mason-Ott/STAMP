@@ -75,6 +75,51 @@ def save_tile_overview(
     Image.alpha_composite(thumbnail, overlay).convert("RGB").save(output)
 
 
+FILTER_COLOURS: dict[str, tuple[int, int, int, int]] = {
+    "black pen": (0, 0, 0, 255),
+    "blue pen": (0, 80, 255, 255),
+    "green pen": (0, 170, 0, 255),
+    "red pen": (230, 0, 0, 255),
+    "pen dilation": (255, 140, 0, 255),
+    "low tissue": (220, 0, 200, 255),
+}
+"""Outline colour of each reason the `filter` step removes a tile."""
+
+
+def save_filter_overview(
+    output: Path,
+    *,
+    slide: SlideInfo,
+    tile_size_um: float,
+    removed_um: dict[str, npt.NDArray[np.floating]],
+    caption: str,
+    max_dimension: int,
+) -> None:
+    """Save a thumbnail of `slide` with each removed tile outlined (no fill) in the
+    colour of the filter that removed it (`FILTER_COLOURS`). Tiles with no outline
+    were kept. `removed_um` maps reason -> tile top-left corners in um."""
+    thumbnail = read_thumbnail(slide, max_dimension).convert("RGBA")
+    overlay = Image.new("RGBA", thumbnail.size, (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+    scale = np.array(
+        [thumbnail.width / slide.width_px, thumbnail.height / slide.height_px]
+    )
+    tile_size = tile_size_um / slide.mpp * scale
+    line_width = max(1, round(max(thumbnail.size) / 2000))
+    for reason, corners in removed_um.items():
+        colour = FILTER_COLOURS.get(reason, (110, 110, 110, 255))
+        for top_left in np.asarray(corners).reshape(-1, 2) / slide.mpp * scale:
+            draw.rectangle(
+                (*top_left, *(top_left + tile_size)), width=line_width, outline=colour
+            )
+
+    draw.rectangle((0, 0, 7 * len(caption) + 12, 22), fill=(255, 255, 255, 200))
+    draw.text((6, 5), caption, fill=(0, 0, 0, 255))
+
+    ensure_dir(output.parent)
+    Image.alpha_composite(thumbnail, overlay).convert("RGB").save(output)
+
+
 def save_patient_overview(
     output: Path,
     *,
