@@ -8,10 +8,12 @@ Results are organised by experiment and run:
     <output_dir>/<experiment>/
         shared/                      work every run of the experiment reuses
             tile_positions/T/            tile positions per slide
+            filtered_positions/T-F/      with filters: tile positions after them
             patient_positions/G/         all tile positions of a patient
             slide_features/E/T/          extract_then_sample: per-slide features
             patient_features/E/G/        extract_then_sample: patient features
             overviews/tiles/T/           tile thumbnails
+            overviews/filters/T-F/       with filters: the removed tiles, by reason
         <run>/                       one run (a sampling method, a model, ...)
             config.yaml  README.md       what it ran with, and a guide to the folder
             sampled_positions/           sample_then_extract: the sampled tiles
@@ -21,7 +23,7 @@ Results are organised by experiment and run:
                 chunk<n>-seed<k>/            with encoding.chunk_size (below it)
                 slides_<mean|max|concat<k>>/ with slide_aggregation (below that)
             slide_embeddings/<encoder>/  per-slide encoding: one per slide
-            overviews/                   sampling thumbnails (save_visualisations)
+            overviews/                   sampling thumbnails (save_sampling_visualisations)
             logs/                        worker logs
 
 T = tiling settings (e.g. `256um_224px_3fa91c`), G = `T_gap1`, E = the extractor.
@@ -34,6 +36,7 @@ kept, which is what lets runs reuse them. Without it, a stage's files are delete
 once the next stage has written its own, so another run can't reuse them.
 """
 
+import dataclasses
 import hashlib
 import os
 from collections.abc import Callable
@@ -61,6 +64,7 @@ from stamp.preprocessing.steps import (
     combine,
     encode,
     extract,
+    filtering,
     import_slides,
     sample,
     tile,
@@ -73,7 +77,7 @@ from stamp.preprocessing.steps.models import (
 )
 
 SLIDE_STEPS = frozenset(
-    {StepName.TILE, StepName.IMPORT_SLIDES, StepName.EXTRACT_SLIDES}
+    {StepName.TILE, StepName.FILTER, StepName.IMPORT_SLIDES, StepName.EXTRACT_SLIDES}
 )
 """Steps that write one file per slide; the others write one file per patient."""
 
@@ -102,6 +106,7 @@ class Layout:
     run_dir: Path
     stages: tuple[Stage, ...]
     tile_overviews: Path
+    filter_overviews: Path
     sampling_overviews: Path
 
     @property
@@ -130,7 +135,12 @@ class Layout:
 def run_name(pre: PreprocessingConfig, cfg: PipelineConfig) -> str:
     """The run's folder name: `pipeline.run`, or derived from the extractor and
     the sampling settings."""
-    return cfg.run or f"{pre.extractor}-{cfg.sampling.tag}"
+    if cfg.run:
+        return cfg.run
+    stain = f"-{cfg.stain.method}" if cfg.stain.enabled else ""
+    if cfg.stain.enabled and cfg.stain.scope == "slide":
+        stain += f"-slide-{cfg.stain.rbc}"
+    return f"{pre.extractor}-{cfg.sampling.tag}{stain}"
 
 
 def encoding_possible(pre: PreprocessingConfig, cfg: PipelineConfig) -> bool:
@@ -152,7 +162,10 @@ def layout_for(pre: PreprocessingConfig, cfg: PipelineConfig) -> Layout:
     last_data_step = [s for s in steps if s not in ENCODING_STEPS][-1]
     extractor = str(pre.extractor)
     base = _base_tag(pre, cfg)
-    patient = f"{base}_gap{cfg.virtual_gap_tiles}"
+    # What the filter step leaves: names everything after it (and only that, so
+    # the tile positions and overviews stay shared with unfiltered runs).
+    derived = f"{base}-{cfg.filters.tag}" if cfg.filters.tag else base
+    patient = f"{derived}_gap{cfg.virtual_gap_tiles}"
 
     experiment_dir = pre.output_dir / cfg.experiment
     run_dir = experiment_dir / run_name(pre, cfg)
@@ -177,7 +190,7 @@ def layout_for(pre: PreprocessingConfig, cfg: PipelineConfig) -> Layout:
             )
         else:
             folder = shared_dir / _shared_folder(
-                step, has_feats, extractor, base, patient
+                step, has_feats, extractor, base, derived, patient
             )
             shared = True
         stages.append(
@@ -194,6 +207,7 @@ def layout_for(pre: PreprocessingConfig, cfg: PipelineConfig) -> Layout:
         run_dir=run_dir,
         stages=tuple(stages),
         tile_overviews=shared_dir / "overviews" / "tiles" / base,
+        filter_overviews=shared_dir / "overviews" / "filters" / derived,
         sampling_overviews=run_dir / "overviews",
     )
 
@@ -213,13 +227,20 @@ def _embedding_folder(step: StepName, cfg: PipelineConfig, run_dir: Path) -> Pat
 
 
 def _shared_folder(
-    step: StepName, has_feats: bool, extractor: str, base: str, patient: str
+    step: StepName,
+    has_feats: bool,
+    extractor: str,
+    base: str,
+    derived: str,
+    patient: str,
 ) -> Path:
     match step:
         case StepName.TILE:
             return Path("tile_positions", base)
+        case StepName.FILTER:
+            return Path("filtered_positions", derived)
         case StepName.IMPORT_SLIDES | StepName.EXTRACT_SLIDES:
-            return Path("slide_features", extractor, base)
+            return Path("slide_features", extractor, derived)
         case StepName.COMBINE if has_feats:
             return Path("patient_features", extractor, patient)
         case StepName.COMBINE:
@@ -347,6 +368,16 @@ def _runners(
                 overview_dir=layout.tile_overviews,
             ),
         ),
+        StepName.FILTER: partial(
+            filtering.run,
+            settings=filtering.FilterSettings(
+                filters=cfg.filters,
+                overview_dir=layout.filter_overviews
+                if pre.save_visualisations
+                else None,
+                overview_max_dimension=pre.visualisation_max_dimension,
+            ),
+        ),
         StepName.EXTRACT_SLIDES: partial(
             extract.run, extractor=models.extractor, settings=extraction
         ),
@@ -357,11 +388,32 @@ def _runners(
         StepName.SAMPLE: partial(
             sample.run,
             settings=cfg.sampling,
-            overview_dir=layout.sampling_overviews if pre.save_visualisations else None,
+            overview_dir=layout.sampling_overviews
+            if pre.save_sampling_visualisations
+            else None,
             overview_max_dimension=pre.visualisation_max_dimension,
         ),
         StepName.EXTRACT: partial(
-            extract.run, extractor=models.extractor, settings=extraction
+            extract.run,
+            extractor=models.extractor,
+            settings=dataclasses.replace(
+                extraction,
+                stain_method=cfg.stain.method,
+                stain_reference=cfg.stain.reference,
+                stain_scope=cfg.stain.scope,
+                stain_slide_tiles=cfg.stain.slide_tiles,
+                rbc=cfg.stain.rbc,
+                rbc_reference=cfg.stain.rbc_reference or cfg.stain.reference,
+                mask_background=cfg.filters.mask_background,
+                background_cutoff=cfg.filters.background_cutoff,
+                mask_hole_px=cfg.filters.mask_hole_px,
+                mask_fill=cfg.filters.mask_fill,
+                stain_tissue_only=cfg.filters.stain_tissue_only,
+                mask_outer_only=cfg.filters.mask_outer_only,
+                pen_mask=cfg.filters.pen_mask,
+                late_pen=cfg.filters.pen if cfg.filters.pen_after_stain else None,
+                late_pen_kinds=cfg.filters.pen_after_stain,
+            ),
         ),
         StepName.AGGREGATE: partial(
             aggregate.run,
@@ -455,7 +507,9 @@ def _identity(config: dict[str, Any]) -> dict[str, Any]:
     encoder: embeddings of several encoders can sit in one run)."""
     pre, pipeline = config["preprocessing"], config["pipeline"]
     return {
-        "sampling": pipeline["sampling"],
+        "sampling": _sampling_identity(pipeline["sampling"]),
+        "stain": _stain_identity(pipeline.get("stain")),
+        "filters": _filters_identity(pipeline.get("filters")),
         "order": pipeline["order"],
         "drop_edge_tiles": pipeline["drop_edge_tiles"],
         "virtual_gap_tiles": pipeline["virtual_gap_tiles"],
@@ -473,6 +527,58 @@ def _identity(config: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _sampling_identity(sampling: dict[str, Any]) -> dict[str, Any]:
+    """The sampling settings, without those at their default that older configs
+    did not record."""
+    if sampling.get("spare_tiles", 0) == 0:
+        return {k: v for k, v in sampling.items() if k != "spare_tiles"}
+    return sampling
+
+
+def _filters_identity(filters: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The filter settings that shape results; None when no filter is on (also for
+    configs recorded before filters existed). Settings at their default are left
+    out, so the identity is the same as before they existed."""
+    if not filters or (
+        filters["pen"] is None
+        and filters["min_tissue"] is None
+        and filters.get("min_he_fraction") is None
+        and not filters.get("mask_background", False)
+        and not filters.get("stain_tissue_only", False)
+        and filters.get("pen_mask") is None
+    ):
+        return None
+    identity = dict(filters)
+    for key, default in (
+        ("pen_dilation", 0),
+        ("pen_grow", None),
+        ("mask_background", False),
+        ("mask_fill", "black"),
+        ("stain_tissue_only", False),
+        ("mask_outer_only", False),
+        ("pen_mask", None),
+        ("pen_after_stain", []),
+        ("min_he_fraction", None),
+    ):
+        if identity.get(key, default) == default:
+            identity.pop(key, None)
+    if "mask_background" not in identity:
+        identity.pop("mask_hole_px", None)
+    return identity
+
+
+def _stain_identity(stain: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The stain settings that shape results; None when normalisation is off (also
+    for configs recorded before it existed)."""
+    if not stain or stain["method"] == "none":
+        return None
+    identity = {"method": stain["method"], "reference": stain["reference"]}
+    if stain.get("scope", "tile") == "slide":
+        for key in ("scope", "slide_tiles", "rbc", "rbc_reference"):
+            identity[key] = stain.get(key)
+    return identity
+
+
 def _check_same_run(
     run_dir: Path, recorded: dict[str, Any], current: dict[str, Any]
 ) -> None:
@@ -481,7 +587,7 @@ def _check_same_run(
     for key in old:
         if old[key] == new[key]:
             continue
-        if isinstance(old[key], dict):
+        if isinstance(old[key], dict) and isinstance(new[key], dict):
             changes += [
                 f"{key}.{k}: {old[key].get(k)!r} -> {new[key].get(k)!r}"
                 for k in sorted(set(old[key]) | set(new[key]))

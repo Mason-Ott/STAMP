@@ -1,0 +1,98 @@
+"""Slide-level stain estimation, red blood cell handling and the colour-content filter."""
+
+import numpy as np
+import pytest
+from PIL import Image
+
+pytest.importorskip("torchstain")
+
+from stamp.preprocessing.pipeline.config import FiltersConfig, StainConfig  # noqa: E402
+from stamp.preprocessing.slides.filters import he_fraction, rbc_pixels  # noqa: E402
+from stamp.preprocessing.stain import (  # noqa: E402
+    Macenko,
+    RbcColour,
+    SlideMacenko,
+    collect_slide_pixels,
+)
+from stamp.preprocessing.steps.filtering import LOW_COLOUR, classify  # noqa: E402
+
+from .test_stain import EOSIN, HEMATOXYLIN, OTHER_EOSIN, OTHER_HEMATOXYLIN, stained  # noqa: E402
+
+
+def solid(colour, size=64):
+    return Image.new("RGB", (size, size), colour)
+
+
+def test_he_fraction_separates_tissue_from_grey_blue_and_glass():
+    assert he_fraction(solid((200, 90, 160))) > 0.95  # pink
+    assert he_fraction(solid((90, 60, 150))) > 0.95  # purple
+    assert he_fraction(solid((120, 120, 120))) == 0  # grey
+    assert he_fraction(solid((20, 30, 150))) == 0  # blue
+    assert he_fraction(solid((245, 245, 245))) == 0  # glass
+
+
+def test_min_he_fraction_removes_black_and_white_and_blue_tiles():
+    filters = FiltersConfig(min_he_fraction=0.1)
+    assert classify(solid((120, 120, 120)), filters) == LOW_COLOUR
+    assert classify(solid((20, 30, 150)), filters) == LOW_COLOUR
+    assert classify(solid((200, 90, 160)), filters) is None
+    assert FiltersConfig(min_he_fraction=0.1).enabled
+    assert FiltersConfig().tag is None
+    # a setting that is off must not rename old folders
+    assert FiltersConfig(pen={}).tag == FiltersConfig(pen={}, min_he_fraction=None).tag
+
+
+def test_rbc_pixels_find_saturated_red_but_not_pink_or_purple():
+    assert rbc_pixels(solid((190, 30, 30))).mean() > 0.95
+    assert rbc_pixels(solid((220, 130, 170))).mean() == 0  # eosin pink
+    assert rbc_pixels(solid((90, 60, 150))).mean() == 0  # haematoxylin purple
+
+
+def slide_fit(rbc, with_blood=True):
+    tiles = [(np.asarray(stained(OTHER_HEMATOXYLIN, OTHER_EOSIN, seed=s)), np.zeros((64, 64), bool)) for s in range(6)]
+    if with_blood:
+        blood = np.asarray(solid((190, 30, 30))).copy()
+        tiles.append((blood, np.zeros((64, 64), bool)))
+    tissue, blood = collect_slide_pixels(iter(tiles), rbc)
+    return SlideMacenko(Macenko(stained(HEMATOXYLIN, EOSIN, seed=0)), tissue, rbc, blood, None), blood
+
+
+def test_slide_stain_is_the_same_for_every_tile_and_pulls_tiles_to_the_reference():
+    normaliser, _ = slide_fit("include", with_blood=False)
+    tile = stained(OTHER_HEMATOXYLIN, OTHER_EOSIN, seed=9)
+    reference = stained(HEMATOXYLIN, EOSIN, seed=0)
+    out = np.asarray(normaliser(tile)).reshape(-1, 3).mean(0)
+    before = np.abs(np.asarray(tile).reshape(-1, 3).mean(0) - np.asarray(reference).reshape(-1, 3).mean(0)).sum()
+    assert np.abs(out - np.asarray(reference).reshape(-1, 3).mean(0)).sum() < before / 2
+    # a tile of one colour is not stretched onto the reference's two stains
+    flat = solid((210, 120, 160))
+    assert np.abs(np.asarray(normaliser(flat)).astype(int) - np.asarray(flat).astype(int)).mean() < 60
+
+
+def test_rbc_raw_leaves_blood_pixels_exactly_and_still_recolours_tissue():
+    normaliser, _ = slide_fit("raw")
+    tile = np.asarray(stained(OTHER_HEMATOXYLIN, OTHER_EOSIN, seed=3)).copy()
+    tile[:20] = (190, 30, 30)
+    out = np.asarray(normaliser(Image.fromarray(tile)))
+    assert (out[:20] == tile[:20]).all()
+    assert (out[30:] != tile[30:]).any()
+
+
+def test_rbc_normalise_maps_blood_to_the_target_colour():
+    reference = np.asarray(solid((170, 40, 50))).copy()
+    target = RbcColour.from_image(Image.fromarray(reference))
+    tissue, blood = collect_slide_pixels(
+        iter([(np.asarray(stained(OTHER_HEMATOXYLIN, OTHER_EOSIN, seed=s)), np.zeros((64, 64), bool)) for s in range(4)]
+             + [(np.asarray(solid((200, 20, 20))), np.zeros((64, 64), bool))] * 2),
+        "normalise",
+    )
+    normaliser = SlideMacenko(Macenko(stained(HEMATOXYLIN, EOSIN, seed=0)), tissue, "normalise", blood, target)
+    out = np.asarray(normaliser(solid((200, 20, 20)))).reshape(-1, 3).mean(0)
+    assert np.abs(out - (170, 40, 50)).max() < 15
+
+
+def test_stain_config_validation():
+    with pytest.raises(ValueError, match="macenko"):
+        StainConfig(method="reinhard", reference=__file__, scope="slide")
+    with pytest.raises(ValueError, match="scope: slide"):
+        StainConfig(method="macenko", reference=__file__, rbc="raw")

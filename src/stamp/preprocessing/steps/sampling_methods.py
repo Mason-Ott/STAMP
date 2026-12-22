@@ -15,6 +15,7 @@ Several strategies cluster tiles and keep the tile nearest each cluster centre
 """
 
 from collections.abc import Callable
+from functools import cache
 
 import numpy as np
 import numpy.typing as npt
@@ -122,8 +123,14 @@ def _glcm(levels: npt.NDArray[np.int64], dy: int, dx: int) -> npt.NDArray[np.flo
     return matrix / matrix.sum()
 
 
+@cache
+def _grey_level_grids() -> tuple[npt.NDArray[np.int64], npt.NDArray[np.int64]]:
+    i, j = np.indices((GLCM_LEVELS, GLCM_LEVELS))
+    return i, j
+
+
 def _glcm_statistics(p: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
-    i, j = np.indices(p.shape)
+    i, j = _grey_level_grids()
     mean_i, mean_j = (p * i).sum(), (p * j).sum()
     std_i = np.sqrt((p * (i - mean_i) ** 2).sum())
     std_j = np.sqrt((p * (j - mean_j) ** 2).sum())
@@ -250,6 +257,12 @@ def _kmeans(
     return KMeans(n_clusters=n_clusters, n_init=1, random_state=seed).fit(points)
 
 
+_MEASURED: dict[tuple[str, str], dict[tuple[float, float], object]] = {}
+_MEASURED_SLIDES = 32
+"""Measurements of the most recent slides, so the spare-tile pass (which asks for
+the same slide again) does not read and measure its tiles a second time."""
+
+
 def read_tiles[T](bag: Bag, rows: Rows, measure: Callable[[Image.Image], T]) -> list[T]:
     """`measure` applied to the cached image of each row (one slide's rows)."""
     slide = bag.slides[int(bag.slide_idx[rows[0]])]
@@ -258,11 +271,19 @@ def read_tiles[T](bag: Bag, rows: Rows, measure: Callable[[Image.Image], T]) -> 
             f"{slide.slide_id}: this strategy needs the tile images, but this "
             "slide's features were imported without a tile cache"
         )
-    reader = TileReader()
-    try:
-        return [
-            measure(reader.read(slide.cache_file, (x, y)))
-            for x, y in bag.coords_slide[rows].tolist()
-        ]
-    finally:
-        reader.close()
+    key = (slide.cache_file, measure.__qualname__)
+    done = _MEASURED.pop(key, {})
+    _MEASURED[key] = done  # most recently used last
+    while len(_MEASURED) > _MEASURED_SLIDES:
+        del _MEASURED[next(iter(_MEASURED))]
+
+    positions = [(float(x), float(y)) for x, y in bag.coords_slide[rows].tolist()]
+    missing = [position for position in dict.fromkeys(positions) if position not in done]
+    if missing:
+        reader = TileReader()
+        try:
+            for position in missing:
+                done[position] = measure(reader.read(slide.cache_file, position))
+        finally:
+            reader.close()
+    return [done[position] for position in positions]  # type: ignore[misc]

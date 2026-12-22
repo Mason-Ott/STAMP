@@ -47,7 +47,6 @@ def test_every_strategy_gets_its_own_valid_config_and_a_host_in_turn():
         # every generated config is a valid pipeline config
         pre = PreprocessingConfig.model_validate(variant.config["preprocessing"])
         cfg = PipelineConfig.model_validate(variant.config["pipeline"])
-        assert pre.save_visualisations
         assert cfg.sampling.strategy == variant.strategy
         assert cfg.sampling.n_tiles == 1024
         assert cfg.sampling.pad_mode == "repeat", "other sampling settings kept"
@@ -480,3 +479,22 @@ def test_steps_can_be_overridden_and_status_counts_them(
     assert "extract 0/" in status
     status = run_main(monkeypatch, capsys, str(base), "status", *common)
     assert "sample 0/" in status and "extract" not in status
+
+
+def test_a_run_suffix_gives_a_second_sweep_its_own_run_folders():
+    variants = sweep.plan_variants(BASE, ["random"], 8192, run_suffix="_8192")
+    assert variants[0].config["pipeline"]["run"] == "random_8192"
+    assert (
+        sweep.plan_variants(BASE, ["random"], 1024)[0].config["pipeline"]["run"]
+        == "random"
+    )
+
+
+def test_steps_never_change_what_conch_kmeans_runs():
+    variants = sweep.plan_variants(
+        BASE, ["random", "conch_kmeans"], 1024, steps="tile,combine,sample,extract"
+    )
+    assert [v.steps for v in variants] == [
+        "tile,combine,sample,extract",
+        sweep.STEPS["conch_kmeans"],
+    ]

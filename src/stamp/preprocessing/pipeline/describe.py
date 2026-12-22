@@ -21,6 +21,7 @@ from stamp.preprocessing.pipeline.config import (
 
 STEP_SUMMARY = {
     StepName.TILE: "WSI -> tile positions, one file per slide",
+    StepName.FILTER: "tile positions -> without pen marks and mostly-empty tiles",
     StepName.IMPORT_SLIDES: "plain `stamp preprocess` features -> one file per slide",
     StepName.EXTRACT_SLIDES: "tile positions -> tile features, one file per slide",
     StepName.COMBINE: "slides -> one bag per patient (slides laid side by side)",
@@ -53,6 +54,14 @@ def describe_run(pre: PreprocessingConfig, cfg: PipelineConfig, layout: Any) -> 
         f"# Run `{run_name(pre, cfg)}` of experiment `{cfg.experiment}`",
         "",
         f"- sampling: {_sampling_text(cfg)}",
+        f"- filters: {_filters_text(cfg) if cfg.filters.enabled or cfg.filters.at_extraction else 'none'}",
+        "- stain normalisation: "
+        + (
+            f"{cfg.stain.method} (reference {cfg.stain.reference})"
+            + _stain_scope_text(cfg)
+            if cfg.stain.enabled
+            else "none"
+        ),
         f"- extractor: {pre.extractor}"
         + (f", encoder: {cfg.encoder}" if cfg.encoder else ", no encoder"),
         f"- order: {cfg.order} "
@@ -168,10 +177,18 @@ def _step_settings(
                 f"canny_cutoff {pre.canny_cutoff}, "
                 f"drop_edge_tiles {cfg.drop_edge_tiles}"
             )
+        case StepName.FILTER:
+            return _filters_text(cfg)
         case StepName.IMPORT_SLIDES:
             return f"slide_feat_dir {cfg.slide_feat_dir}"
         case StepName.EXTRACT_SLIDES | StepName.EXTRACT:
-            return f"extractor {pre.extractor}, batch_size {cfg.batch_size}"
+            text = f"extractor {pre.extractor}, batch_size {cfg.batch_size}"
+            if step == StepName.EXTRACT and cfg.stain.enabled:
+                text += (
+                    f", stain normalisation {cfg.stain.method} to {cfg.stain.reference}"
+                    + _stain_scope_text(cfg)
+                )
+            return text
         case StepName.COMBINE:
             return f"virtual_gap_tiles {cfg.virtual_gap_tiles}"
         case StepName.SAMPLE:
@@ -198,6 +215,68 @@ def _step_settings(
     return ""
 
 
+_FILL = {"black": "0 (black)", "white": "255 (white)", "tissue": "the tile's mean tissue colour"}
+
+
+def _filters_text(cfg: PipelineConfig) -> str:
+    filters = cfg.filters
+    removed = []
+    if filters.pen is not None:
+        kinds = filters.pen_kinds_before_stain
+        text = f"pen marks ({filters.pen.model_dump_json()})"
+        if filters.pen_after_stain:
+            text = f"pen marks of kind {', '.join(kinds) or 'none'} ({filters.pen.model_dump_json()})"
+        removed.append(text)
+        if filters.pen_dilation:
+            removed.append(
+                f"{filters.pen_dilation} tiles of dilation around each pen tile"
+            )
+    if filters.pen_grow is not None:
+        removed.append(
+            f"pale parts of blue, green and red strokes ({filters.pen_grow.model_dump_json()})"
+        )
+    if filters.min_tissue is not None:
+        removed.append(
+            f"min_tissue {filters.min_tissue} "
+            f"(background_cutoff {filters.background_cutoff})"
+        )
+    if filters.min_he_fraction is not None:
+        removed.append(
+            f"min_he_fraction {filters.min_he_fraction} (share of pink/red/purple pixels)"
+        )
+    parts = ["remove " + ", ".join(removed)] if removed else []
+    if filters.mask_background:
+        parts.append(
+            f"background pixels (grey >= {filters.background_cutoff}, patches under "
+            f"{filters.mask_hole_px} px kept) set to {_FILL[filters.mask_fill]} before feature extraction"
+        )
+    if filters.stain_tissue_only and not filters.mask_background:
+        parts.append(
+            "stain estimated on tissue pixels only (grey < "
+            f"{filters.background_cutoff}); no pixel is masked"
+        )
+    if filters.pen_mask is not None:
+        rule = filters.pen_mask
+        found = [
+            *(["blue/green/red ink on the whole slide"] if rule.colour else []),
+            *(
+                [f"black ink in tiles with >= {rule.black_share:.0%} black pixels"]
+                if rule.black
+                else []
+            ),
+        ]
+        parts.append(
+            f"{' and '.join(found)} set to {_FILL[filters.mask_fill]} before feature extraction "
+            "(tiles are kept)"
+        )
+    if filters.pen_after_stain:
+        parts.append(
+            f"{', '.join(filters.pen_after_stain)} removed after stain normalisation "
+            f"(replaced from {cfg.sampling.spare_tiles} spare tiles per patient)"
+        )
+    return "; ".join(parts)
+
+
 def _tree(pre: PreprocessingConfig, cfg: PipelineConfig, layout: Any) -> list[str]:
     from stamp.preprocessing.pipeline.plan import CONFIG_FILE
 
@@ -216,7 +295,7 @@ def _tree(pre: PreprocessingConfig, cfg: PipelineConfig, layout: Any) -> list[st
         (run / "README.md", "this file", False),
         (run / "logs", "worker logs", True),
     ]
-    if pre.save_visualisations:
+    if pre.save_sampling_visualisations:
         entries.append(
             (
                 layout.sampling_overviews.relative_to(experiment),
@@ -255,3 +334,15 @@ def _rows(tree: dict, prefix: str) -> list[tuple[str, str]]:
         )
         rows += _rows(child, prefix + ("    " if last else "|   "))
     return rows
+
+
+def _stain_scope_text(cfg: PipelineConfig) -> str:
+    if cfg.stain.scope == "tile":
+        return ""
+    text = (
+        f", estimated once per slide from {cfg.stain.slide_tiles} random tiles "
+        f"(tissue pixels only), red blood cells: {cfg.stain.rbc}"
+    )
+    if cfg.stain.rbc == "normalise":
+        text += f" matched to {cfg.stain.rbc_reference or cfg.stain.reference}"
+    return text

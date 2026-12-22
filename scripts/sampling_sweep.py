@@ -30,7 +30,7 @@ strategies still without a host are listed with the command to start them.
 
 The connection stays open for a few hours, so `status` and `stop` do not ask for
 the password again. Each strategy gets its own config: a copy of the base config
-with the strategy and `n_tiles` set, no encoder, visualisations on, and
+with the strategy and `n_tiles` set, no encoder, and
 `workers.hosts` set to its host. They are written to `--out-dir` (default
 `configs/sweeps/<experiment>`, which must be on storage every host sees) and
 started with `stamp workers start`, so logs and progress work as for any run
@@ -105,10 +105,12 @@ def plan_variants(
     n_tiles: int,
     hosts: list[str] | None = None,
     steps: str | None = None,
+    run_suffix: str = "",
 ) -> list[Variant]:
     """One variant per strategy, assigned to `hosts` (default: the config's pool)
-    in turn. `steps` (comma separated) replaces the default `STEPS` of every
-    strategy."""
+    in turn. `steps` (comma separated) replaces the default `STEPS` (not those of
+    `conch_kmeans`). `run_suffix` is appended to the run folders' names (`first_n_8192`),
+    so that another sweep of the same experiment gets its own runs."""
     workers = base.get("pipeline", {}).get("workers")
     if not workers or not (hosts or workers.get("hosts")):
         raise ValueError("the config needs pipeline.workers.hosts (or pass --hosts)")
@@ -119,7 +121,6 @@ def plan_variants(
     variants = []
     for strategy in strategies:
         config = yaml.safe_load(yaml.safe_dump(base))  # deep copy
-        config["preprocessing"]["save_visualisations"] = True
         pipeline = config["pipeline"]
         for key in ("encoder", "steps", "slide_feat_dir"):
             pipeline.pop(key, None)
@@ -128,7 +129,7 @@ def plan_variants(
             if strategy == "conch_kmeans"
             else "sample_then_extract"
         )
-        pipeline["run"] = strategy
+        pipeline["run"] = strategy + run_suffix
         # workers waiting for each other's items check often: the items are short
         pipeline["coordination"] = {
             "poll_interval_s": 5.0,
@@ -139,8 +140,14 @@ def plan_variants(
             "strategy": strategy,
             "n_tiles": n_tiles,
         }
-        variants.append(Variant(strategy, "", steps or STEPS[strategy], config))
+        variants.append(Variant(strategy, "", _steps_for(strategy, steps), config))
     return [with_host(v, hosts[i % len(hosts)]) for i, v in enumerate(variants)]
+
+
+def _steps_for(strategy: str, steps: str | None) -> str:
+    """`steps` for the strategies that sample first; `conch_kmeans` extracts every
+    tile's features before sampling, so it always keeps its own steps."""
+    return STEPS[strategy] if steps is None or strategy == "conch_kmeans" else steps
 
 
 def with_host(variant: Variant, host: str) -> Variant:
@@ -186,7 +193,7 @@ def load_variants(
         config = yaml.safe_load(path.read_text())
         host, *helpers = config["pipeline"]["workers"]["hosts"]
         variants.append(
-            Variant(strategy, host, steps or STEPS[strategy], config, tuple(helpers))
+            Variant(strategy, host, _steps_for(strategy, steps), config, tuple(helpers))
         )
     return variants
 
@@ -400,9 +407,15 @@ def main() -> None:
     parser.add_argument("--strategies", nargs="+", default=list(STEPS), choices=STEPS)
     parser.add_argument("--hosts", nargs="+", help="the pool (default: from config)")
     parser.add_argument(
+        "--run-suffix",
+        default="",
+        help="append this to every run folder's name (e.g. _8192) to add runs to "
+        "an experiment next to its existing ones; use a different --out-dir too",
+    )
+    parser.add_argument(
         "--steps",
         type=parse_steps,
-        help="steps to run for every strategy, e.g. tile,combine,sample,extract "
+        help="steps to run for every strategy but conch_kmeans, e.g. tile,combine,sample,extract "
         "(default: the sampling steps of each strategy, see STEPS). Give the same "
         "value to status",
     )
@@ -442,7 +455,7 @@ def main() -> None:
 
         case "configs":
             variants = plan_variants(
-                base, args.strategies, args.n_tiles, pool, args.steps
+                base, args.strategies, args.n_tiles, pool, args.steps, args.run_suffix
             )
             write_configs(variants, out_dir)
             print_plan(variants, out_dir)
@@ -460,7 +473,7 @@ def main() -> None:
                 if not pool:
                     raise SystemExit("no host accepts a passwordless login")
             variants = plan_variants(
-                base, args.strategies, args.n_tiles, pool, args.steps
+                base, args.strategies, args.n_tiles, pool, args.steps, args.run_suffix
             )
             print(f"{len(variants)} strategies, {len(pool)} hosts in the pool")
             paths: dict[str, Path] = {}

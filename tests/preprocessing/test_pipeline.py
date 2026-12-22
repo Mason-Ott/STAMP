@@ -247,7 +247,9 @@ def test_sampling_overviews_show_the_sampled_tiles(make_configs, fake_models):
     from PIL import Image
 
     pre, cfg = make_configs("overviews", sampling={"n_tiles": 50})
-    pre = pre.model_copy(update={"save_visualisations": True})
+    pre = pre.model_copy(
+        update={"save_visualisations": True, "save_sampling_visualisations": True}
+    )
     reports = run_pipeline_(
         pre, cfg, [StepName.TILE, StepName.COMBINE, StepName.SAMPLE], models=fake_models
     )
@@ -322,7 +324,9 @@ def test_failed_overview_is_logged_and_does_not_fail_sampling(
     make_configs, fake_models, caplog
 ):
     pre, cfg = make_configs("broken_overview", sampling={"n_tiles": 50})
-    pre = pre.model_copy(update={"save_visualisations": True})
+    pre = pre.model_copy(
+        update={"save_visualisations": True, "save_sampling_visualisations": True}
+    )
     run_pipeline_(pre, cfg, [StepName.TILE, StepName.COMBINE], models=fake_models)
     # the bags are written; make the slides unreadable for the sample step
     from stamp.preprocessing.slides import overview
@@ -528,7 +532,9 @@ def test_each_run_has_its_config_and_a_guide(make_configs, fake_models):
 
 def test_sampling_only_runs_have_their_config_and_overviews(make_configs, fake_models):
     pre, cfg = make_configs("sampling_only", sampling={"n_tiles": 20})
-    pre = pre.model_copy(update={"save_visualisations": True})
+    pre = pre.model_copy(
+        update={"save_visualisations": True, "save_sampling_visualisations": True}
+    )
     steps = [StepName.TILE, StepName.COMBINE, StepName.SAMPLE]
     run_pipeline_(pre, cfg, steps, models=fake_models)
     layout = layout_for(pre, cfg)

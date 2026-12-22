@@ -49,6 +49,11 @@ class PreprocessingConfig(BaseModel, arbitrary_types_allowed=True):
         default=False,
         description="Save WSI overview images showing successfully extracted tiles.",
     )
+    save_sampling_visualisations: bool = Field(
+        default=False,
+        description="Save one thumbnail per patient showing the tiles the sampling "
+        "step picked (off by default: it re-reads every slide's thumbnail).",
+    )
     visualisation_max_dimension: int = Field(
         default=4000,
         gt=0,

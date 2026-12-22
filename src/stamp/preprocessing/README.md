@@ -37,6 +37,106 @@ pipeline:
 `hospital_patientid`, the same `group_key` the split pipeline uses. All
 settings are documented in `pipeline/config.py` and `distributed/config.py`.
 
+## Tile filters and stain normalisation
+
+By default all filtering happens **before** stain normalisation, so the normaliser
+only sees tiles that passed every filter (two options below move some of it into
+the extract step). Everything is off by default.
+
+```yaml
+pipeline:
+  filters:
+    pen: {}                  # remove pen ink (black/blue/green/red); {} = default rule
+    min_tissue: 0.5          # remove tiles with < 50% tissue pixels
+    background_cutoff: 220   # grey value from which a pixel is background
+  stain:
+    method: macenko            # or reinhard
+    reference: /data/stain_reference.png   # tiles are recoloured to match this
+```
+
+- **Where each runs.** STAMP's tiler still rejects background with
+  `preprocessing.brightness_cutoff` and `canny_cutoff` (these re-tile when
+  changed). `filters` is a new `filter` step between `tile` and `combine` that reads
+  the tile cache and writes the surviving positions to
+  `shared/filtered_positions/<T>-<F>/` (F is a digest of the filter settings; later
+  shared folders carry it too, so runs with other filters don't mix). It never
+  touches the tile cache, so the cache stays shared with plain `stamp preprocess`.
+  Works in both orders. Not with `slide_feat_dir` (no tile images).
+- **Measuring a filter.** Each tile counts for the first filter that removes it
+  (pen before tissue). The counts per reason are logged and kept in each slide
+  file (`SlideInfo.filtered`). With `save_visualisations`, the removed tiles are
+  outlined by reason in `shared/overviews/filters/<T>-<F>/`. Tune the pen rule
+  with `scripts/pen_mark_preview.py` (it uses the same rule).
+- **Stain normalisation** recolours each tile just before the feature extractor
+  sees it (`macenko` or `reinhard`, via `torchstain`: install the `stain` extra). The tile cache
+  stays raw. Only for `order: sample_then_extract`: sampling still looks at raw
+  tiles, then only the sampled tiles are normalised. A tile it can't normalise
+  (too little stain) is used as it is; the count is logged and stored in the
+  training bag (`stain`, `stain_failed`). The method and reference are part of the
+  run's identity, so a run folder rejects another stain setting, and the default
+  run name gets `-macenko`.
+- **Choosing a reference.** `scripts/pick_stain_reference.py <tile_cache> --out-dir
+  refs/` proposes typical tiles (after the filters, if you give `--config`); pick
+  one from `refs/candidates.png`.
+
+### Filtering at extraction time (`sample_then_extract` only)
+
+```yaml
+pipeline:
+  filters:
+    min_tissue: 0.25            # still remove tiles with < 25% tissue ...
+    mask_background: true       # ... and set the glass pixels of the rest to 0
+    mask_hole_px: 200           # glass patches under 200 px (lumen, fat) stay tissue
+    mask_fill: white            # masked pixels become black (default), white or the tile's mean tissue colour
+    pen: {}
+    pen_after_stain: [black pen]   # detect black ink on the normalised tile instead
+  stain: {method: macenko, reference: ...}
+```
+
+- **`mask_background`** sets the background pixels of every sampled tile to 0
+  (black) just before the model. A pixel is background if its grey value is at
+  least `background_cutoff`, except patches smaller than `mask_hole_px`. The mask
+  comes from the raw tile. Stain normalisation then estimates its stain (Macenko)
+  or colour statistics (Reinhard) from the non-masked pixels only and recolours
+  only those, so black pixels never enter the average. The reference image is fit the same way (its glass pixels are
+  left out too). It is a setting of its own:
+  use `min_tissue` as well to drop near-empty tiles, or without it to keep every
+  tile. It does not change the filter step, so it shares `shared/` with runs
+  without it. A tile whose non-masked pixels are too few (< 100) counts as a stain
+  failure and goes in raw (still masked).
+- **`mask_fill`** (`black` default, `white`, `tissue`) is what masked pixels (background and `pen_mask`) are set to. Black is far from anything the model saw in training; `white` is what glass looks like and `tissue` is the mean colour of the tile's non-masked pixels after stain normalisation (white for a fully masked tile). It only changes the extract step and leaves the folder names of existing runs unchanged.
+- **`stain.scope: slide`** (Macenko only) estimates the stain once per slide instead
+  of once per tile. The stain vectors and concentration scaling come from the
+  tissue pixels (no glass, ink, or non-H&E colours) of `slide_tiles` random tiles of the
+  slide (default 250), and every tile of the slide is recoloured with them. This stops a
+  tile that is mostly blood, or one colour, from being stretched onto the reference's two
+  stains (per-tile Macenko turns red blood cells purple). The fit takes about 4 s per
+  slide and is repeated for every patient that uses the slide. Not combinable with `pen_after_stain`.
+- **`stain.rbc`** (slide scope): `include` (default), `exclude_fit` (red blood cells,
+  saturated red pixels, are left out of the slide's stain estimate but recoloured),
+  `raw` (left out and left unchanged), `normalise` (left out and recoloured by
+  matching their optical-density mean/std to the red blood cells of `stain.rbc_reference`,
+  default `stain.reference`; raw on a slide with < 2000 of them). Red blood cell share
+  varies from 0.1% to 12% between slides, and including them rotates the eosin vector by up to ~19 degrees.
+- **`filters.min_he_fraction`** removes tiles in which less than this share of pixels is
+  pink/red/purple (grey, black, blue/green-only and glass tiles have ~0, tumour tiles mostly > 0.5; 0.1
+  removes about 4% of ordinary tiles). `min_tissue` counts any non-white pixel as tissue.
+- **`pen_after_stain`** moves the listed pen kinds (e.g. `black pen`) from the
+  filter step to the extract step, where they are detected on the normalised tile
+  (masked pixels count as glass). The filter step still removes the other kinds.
+  Because sampling is already done, the `sample` step also draws
+  `sampling.spare_tiles` spare tiles per patient (a quarter of `n_tiles` unless
+  set), by the same strategy from the tiles not sampled, and puts them after the
+  sampled ones in the bag; the sampled tiles are the same as without spares. The
+  extract step looks at every sampled and spare tile, drops the sampled tiles with
+  pen and takes the next clean spares in their place, so the extracted bag has
+  `n_tiles` again, in raster order. The number removed is logged and kept in the
+  bag (`pen_after_stain_removed`). If the spares run out, tiles are repeated to
+  fill the bag (logged). Needs `pen` (with no `stain`, the raw tile is checked,
+  after sampling instead of before); can't be combined with
+  `pen_dilation`. The sample step's folder name gets `-spare<N>`, and the filter
+  folders get another digest.
+
 ## Outputs: experiments and runs
 
 Results are organised as `<output_dir>/<experiment>/<run>/`. An **experiment** is
@@ -60,7 +160,7 @@ sampling method, one model). A single run is just an experiment with one run.
     |   |-- sampled_features/            extract_then_sample: the sampled tiles
     |   |-- features/                    training bags: one per patient
     |   |-- embeddings/<encoder>/        one embedding per patient (with an encoder)
-    |   |-- overviews/                   sampling thumbnails (save_visualisations)
+    |   |-- overviews/                   sampling thumbnails (save_sampling_visualisations)
     |   `-- logs/                        worker logs
     `-- random/ ...
 ```
