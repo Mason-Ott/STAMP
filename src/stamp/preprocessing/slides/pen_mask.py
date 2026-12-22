@@ -1,7 +1,7 @@
 """Pen at pixel level: find the ink on a slide and say which pixels of a tile it covers.
 
-Used by the extract step (`filters.pen_mask`) to set ink pixels to 0 instead of
-removing the tile, so the tissue next to a stroke stays in the bag.
+Used by the extract step (`filters.pen_mask`) to set ink pixels to white instead
+of removing the tile, so the tissue next to a stroke stays in the bag.
 
 Ink is found on a low-resolution picture of the whole slide (a mosaic of its tile
 images, about `cell_um` per pixel), not tile by tile, so a stroke is followed

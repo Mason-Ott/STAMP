@@ -85,33 +85,30 @@ pipeline:
 pipeline:
   filters:
     min_tissue: 0.25            # still remove tiles with < 25% tissue ...
-    mask_background: true       # ... and set the glass pixels of the rest to 0
+    mask_background: true       # ... and set the glass pixels of the rest to white
     mask_hole_px: 200           # glass patches under 200 px (lumen, fat) stay tissue
-    mask_fill: white            # masked pixels become black (default), white or the tile's mean tissue colour
     pen: {}
-    pen_after_stain: [black pen]   # detect black ink on the normalised tile instead
   stain: {method: macenko, reference: ...}
 ```
 
-- **`mask_background`** sets the background pixels of every sampled tile to 0
-  (black) just before the model. A pixel is background if its grey value is at
+- **`mask_background`** sets the background pixels of every sampled tile to
+  white just before the model. A pixel is background if its grey value is at
   least `background_cutoff`, except patches smaller than `mask_hole_px`. The mask
   comes from the raw tile. Stain normalisation then estimates its stain (Macenko)
   or colour statistics (Reinhard) from the non-masked pixels only and recolours
-  only those, so black pixels never enter the average. The reference image is fit the same way (its glass pixels are
+  only those, so masked pixels never enter the average. The reference image is fit the same way (its glass pixels are
   left out too). It is a setting of its own:
   use `min_tissue` as well to drop near-empty tiles, or without it to keep every
   tile. It does not change the filter step, so it shares `shared/` with runs
   without it. A tile whose non-masked pixels are too few (< 100) counts as a stain
   failure and goes in raw (still masked).
-- **`mask_fill`** (`black` default, `white`, `tissue`) is what masked pixels (background and `pen_mask`) are set to. Black is far from anything the model saw in training; `white` is what glass looks like and `tissue` is the mean colour of the tile's non-masked pixels after stain normalisation (white for a fully masked tile). It only changes the extract step and leaves the folder names of existing runs unchanged.
 - **`stain.scope: slide`** (Macenko only) estimates the stain once per slide instead
   of once per tile. The stain vectors and concentration scaling come from the
   tissue pixels (no glass, ink, or non-H&E colours) of `slide_tiles` random tiles of the
   slide (default 250), and every tile of the slide is recoloured with them. This stops a
   tile that is mostly blood, or one colour, from being stretched onto the reference's two
   stains (per-tile Macenko turns red blood cells purple). The fit takes about 4 s per
-  slide and is repeated for every patient that uses the slide. Not combinable with `pen_after_stain`.
+  slide and is repeated for every patient that uses the slide.
 - **`stain.rbc`** (slide scope): `include` (default), `exclude_fit` (red blood cells,
   saturated red pixels, are left out of the slide's stain estimate but recoloured),
   `raw` (left out and left unchanged), `normalise` (left out and recoloured by
@@ -121,22 +118,6 @@ pipeline:
 - **`filters.min_he_fraction`** removes tiles in which less than this share of pixels is
   pink/red/purple (grey, black, blue/green-only and glass tiles have ~0, tumour tiles mostly > 0.5; 0.1
   removes about 4% of ordinary tiles). `min_tissue` counts any non-white pixel as tissue.
-- **`pen_after_stain`** moves the listed pen kinds (e.g. `black pen`) from the
-  filter step to the extract step, where they are detected on the normalised tile
-  (masked pixels count as glass). The filter step still removes the other kinds.
-  Because sampling is already done, the `sample` step also draws
-  `sampling.spare_tiles` spare tiles per patient (a quarter of `n_tiles` unless
-  set), by the same strategy from the tiles not sampled, and puts them after the
-  sampled ones in the bag; the sampled tiles are the same as without spares. The
-  extract step looks at every sampled and spare tile, drops the sampled tiles with
-  pen and takes the next clean spares in their place, so the extracted bag has
-  `n_tiles` again, in raster order. The number removed is logged and kept in the
-  bag (`pen_after_stain_removed`). If the spares run out, tiles are repeated to
-  fill the bag (logged). Needs `pen` (with no `stain`, the raw tile is checked,
-  after sampling instead of before); can't be combined with
-  `pen_dilation`. The sample step's folder name gets `-spare<N>`, and the filter
-  folders get another digest.
-
 ## Outputs: experiments and runs
 
 Results are organised as `<output_dir>/<experiment>/<run>/`. An **experiment** is
@@ -357,8 +338,7 @@ stamp/preprocessing/
 │   ├── clinical.py   clinical table -> patients and slides
 │   └── files.py      atomic file writing
 └── slides/     slides and tiles, on top of STAMP's tiler
-    ├── wsi.py, geometry.py, tile_cache.py
-    └── migrate_cache.py
+    └── wsi.py, geometry.py, tile_cache.py, filters.py, pen_mask.py, overview.py
 
 stamp/distributed/   running work on several machines (not preprocessing-specific)
 ├── workqueue.py      runs a step: lock files, waiting for inputs, failure markers
@@ -379,23 +359,15 @@ work on `Bag`s in memory (`combine_slide_bags`, `sample_bag`,
 each other or about other machines; `pipeline/plan.py` connects them and
 `distributed/workqueue.py` runs them.
 
-## Upgrading an existing tile cache
+## Upgrading: the brightness filter was misaligned (tiling version 2)
 
-`canny_cutoff` is now part of the tile cache key. Before, changing it silently
-reused tiles filtered with the old value. Fixing this changed `tiling.py`, so
-existing cache zips no longer match their key and would be re-tiled. The tiling
-itself is unchanged, so you can rename the old caches instead, giving the
-`canny_cutoff` they were made with (STAMP's default is 0.02):
-
-```bash
-python -m stamp.preprocessing.slides.migrate_cache --cache-dir /path/to/cache --canny-cutoff 0.02 --dry-run
-python -m stamp.preprocessing.slides.migrate_cache --cache-dir /path/to/cache --canny-cutoff 0.02
-```
-
-With `generate_hash: true`, plain `stamp preprocess` also writes to a new feature
-folder name now, because the folder name includes a hash of
-`stamp/preprocessing/`. Existing feature files are still valid; use them with
-`pipeline.slide_feat_dir`.
+Up to tiling version 1, `brightness_cutoff` could judge a tile by its neighbour's
+pixels, mostly towards the right and bottom of a slide: some tissue tiles were dropped
+and some glass was read for nothing. Slides are re-tiled automatically (the cache key
+includes `tiling.py`'s hash), into new shared folders. A run folder made before the
+fix rejects new results: use another `pipeline.run` name. Old and new features
+should not be compared or trained on together. Old cache zips are no longer read and
+can be deleted.
 
 ## Tests
 

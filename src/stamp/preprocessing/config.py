@@ -1,5 +1,6 @@
 from enum import StrEnum
 from pathlib import Path
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -44,6 +45,11 @@ class PreprocessingConfig(BaseModel, arbitrary_types_allowed=True):
         )
     )
     generate_hash: bool = True
+
+    tiling_version: Literal[2] = 2
+    """Which background rejection the tiles were found with. Recorded with a run so
+    its results aren't mixed with older ones; not something to set. 1 (or missing in
+    a recorded config): the brightness of a tile could be read from its neighbour."""
     
     save_visualisations: bool = Field(
         default=False,

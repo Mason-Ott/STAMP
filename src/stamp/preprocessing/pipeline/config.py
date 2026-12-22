@@ -9,13 +9,13 @@ import re
 from collections.abc import Sequence
 from enum import StrEnum
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from stamp.distributed.config import CoordinationConfig, WorkersConfig
 from stamp.encoding.config import EncoderName
-from stamp.preprocessing.slides.filters import PEN_KINDS, PenGrowRule, PenKind, PenRule
+from stamp.preprocessing.slides.filters import PenGrowRule, PenRule
 from stamp.preprocessing.slides.pen_mask import PenMaskRule
 from stamp.preprocessing.stain import StainMethod
 
@@ -93,6 +93,16 @@ with imported features); features exist only in extract_then_sample."""
 PadMode = Literal["none", "zero", "repeat"]
 
 
+def _drop_retired(settings: Any, name: str, unused: object) -> Any:
+    """`settings` without the removed setting `name`, so configs recorded while it
+    existed still load, as long as they did not use it."""
+    if not isinstance(settings, dict) or name not in settings:
+        return settings
+    if settings[name] and settings[name] != unused:
+        raise ValueError(f"{name} was removed; delete it from the config")
+    return {k: v for k, v in settings.items() if k != name}
+
+
 class SamplingConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -142,13 +152,10 @@ class SamplingConfig(BaseModel):
     color_clusters: int = Field(default=9, gt=0)
     """yottixel only: number of RGB-histogram clusters (Yottixel uses 9)."""
 
-    spare_tiles: int = Field(default=0, ge=0)
-    """Extra tiles to sample per patient, kept after the n_tiles in the bag, for the
-    extract step to swap in for tiles it removes (`filters.pen_after_stain`). They
-    are chosen by the same strategy from the tiles not already sampled, so they
-    don't change which tiles the n_tiles are. Set automatically (a quarter of
-    n_tiles) when `filters.pen_after_stain` is used and this is 0. The extracted
-    bag has n_tiles again."""
+    @model_validator(mode="before")
+    @classmethod
+    def _retired(cls, settings: Any) -> Any:
+        return _drop_retired(settings, "spare_tiles", 0)
 
     @property
     def tag(self) -> str:
@@ -166,8 +173,6 @@ class SamplingConfig(BaseModel):
             parts.append("noredist")
         if self.pad_mode != "none":
             parts.append(f"pad_{self.pad_mode}")
-        if self.spare_tiles:
-            parts.append(f"spare{self.spare_tiles}")
         return "-".join(parts)
 
 
@@ -196,7 +201,7 @@ class FiltersConfig(BaseModel):
     flagged tile that pass the looser tests of `PenGrowRule` are removed too, and
     so on along the stroke. Unlike `pen_dilation` this takes only tiles that show
     the same ink, not every neighbour. Black is not grown. `pen_grow: {}` uses the
-    defaults. Needs `pen`; can't be combined with `pen_after_stain`."""
+    defaults. Needs `pen`."""
 
     min_tissue: float | None = Field(default=None, gt=0.0, le=1.0)
     """Remove tiles with less than this share of tissue pixels (grey value below
@@ -214,7 +219,7 @@ class FiltersConfig(BaseModel):
 
     mask_background: bool = False
     """Instead of (or as well as) removing tiles with little tissue, set the
-    background pixels of every tile to 0 (black) just before feature extraction.
+    background pixels of every tile to white just before feature extraction.
     Stain normalisation then leaves those pixels out of its estimate. Background
     pixels are those with a grey value of at least `background_cutoff`, apart from
     small patches inside tissue (see `mask_hole_px`). To keep only tiles with
@@ -229,11 +234,10 @@ class FiltersConfig(BaseModel):
     (glass around and between tissue), not background enclosed by tissue such as
     gland lumens or pale areas inside a tumour. Only changes the extract step."""
 
-    mask_fill: Literal["black", "white", "tissue"] = "black"
-    """What masked pixels (`mask_background`, `pen_mask`) are set to just before
-    feature extraction: `black` (0), `white` (255, what glass looks like) or `tissue`
-    (the mean colour of the tile's non-masked pixels after stain normalisation; white
-    if the whole tile is masked). Only changes the extract step."""
+    mask_fill: Literal["white"] = "white"
+    """Masked pixels (`mask_background`, `pen_mask`) are always white, what glass
+    looks like: black made the features worse. Kept as a setting so it is recorded
+    with a run and results made with black are not mixed in."""
 
     stain_tissue_only: bool = False
     """Estimate the stain on tissue pixels only (background found as for
@@ -242,7 +246,7 @@ class FiltersConfig(BaseModel):
     masks. Ignored if `mask_background` is on. Needs order: sample_then_extract."""
 
     pen_mask: PenMaskRule | None = None
-    """Set the ink pixels of every sampled tile to 0 (black) just before feature
+    """Set the ink pixels of every sampled tile to white just before feature
     extraction, instead of removing the tiles: blue, green and red ink found on the
     whole slide (stroke ends and edges included) and black ink per tile, see
     `PenMaskRule`. Stain normalisation leaves them out of its estimate, like the
@@ -250,39 +254,18 @@ class FiltersConfig(BaseModel):
     removes tiles in the filter step (leave `pen` off to mask only). Needs order:
     sample_then_extract."""
 
-    pen_after_stain: tuple[PenKind, ...] = ()
-    """Pen kinds (e.g. ["black pen"]) that are detected on the stain-normalised
-    tile, in the extract step, instead of on the raw tile in the filter step. The
-    other kinds are still removed in the filter step. A tile found has its place
-    taken by the next unflagged spare tile (`sampling.spare_tiles`). Without
-    `stain` the tile is checked as it is, still in the extract step: pen removed
-    after sampling rather than before. Needs `pen` and order:
-    sample_then_extract; can't be combined with `pen_dilation`, which grows from
-    the tiles the filter step finds."""
+    @model_validator(mode="before")
+    @classmethod
+    def _retired(cls, settings: Any) -> Any:
+        return _drop_retired(settings, "pen_after_stain", [])
 
     @model_validator(mode="after")
     def _check(self) -> "FiltersConfig":
         if self.pen_dilation and self.pen is None:
             raise ValueError("filters.pen_dilation needs filters.pen")
-        if self.pen_after_stain and self.pen is None:
-            raise ValueError("filters.pen_after_stain needs filters.pen")
-        if self.pen_after_stain and self.pen_dilation:
-            raise ValueError(
-                "filters.pen_dilation can't be combined with filters.pen_after_stain "
-                "(the dilation grows from the pen tiles the filter step finds)"
-            )
         if self.pen_grow is not None and self.pen is None:
             raise ValueError("filters.pen_grow needs filters.pen")
-        if self.pen_grow is not None and self.pen_after_stain:
-            raise ValueError("filters.pen_grow can't be combined with pen_after_stain")
-        if len(set(self.pen_after_stain)) != len(self.pen_after_stain):
-            raise ValueError("filters.pen_after_stain lists a kind twice")
         return self
-
-    @property
-    def pen_kinds_before_stain(self) -> tuple[PenKind, ...]:
-        """The pen kinds the filter step removes."""
-        return tuple(k for k in PEN_KINDS if k not in self.pen_after_stain)
 
     @property
     def at_extraction(self) -> bool:
@@ -291,7 +274,6 @@ class FiltersConfig(BaseModel):
             self.mask_background
             or self.stain_tissue_only
             or self.pen_mask is not None
-            or bool(self.pen_after_stain)
         )
 
     @property
@@ -314,8 +296,6 @@ class FiltersConfig(BaseModel):
         exclude = {"mask_background", "mask_hole_px", "pen_mask", "mask_fill", "stain_tissue_only", "mask_outer_only"}
         if self.pen_dilation == 0:
             exclude.add("pen_dilation")
-        if not self.pen_after_stain:
-            exclude.add("pen_after_stain")
         if self.pen_grow is None:
             exclude.add("pen_grow")
         if self.min_he_fraction is None:
@@ -556,23 +536,9 @@ class PipelineConfig(BaseModel):
         if self.filters.at_extraction:
             if self.order != Order.SAMPLE_THEN_EXTRACT:
                 raise ValueError(
-                    "pipeline.filters.mask_background, pen_mask and pen_after_stain only "
+                    "pipeline.filters.mask_background, stain_tissue_only and pen_mask only "
                     f"apply to order: sample_then_extract (not {self.order})"
                 )
-            if self.filters.pen_after_stain and not self.sampling.enabled:
-                raise ValueError(
-                    "pipeline.filters.pen_after_stain needs pipeline.sampling "
-                    "(spare tiles replace the removed ones)"
-                )
-            if self.filters.pen_after_stain and self.sampling.spare_tiles == 0:
-                self.sampling = self.sampling.model_copy(
-                    update={"spare_tiles": max(1, self.sampling.n_tiles // 4)}
-                )
-        if self.sampling.spare_tiles and not self.filters.pen_after_stain:
-            raise ValueError(
-                "pipeline.sampling.spare_tiles is only used with "
-                "pipeline.filters.pen_after_stain"
-            )
         if self.filters.enabled and self.slide_feat_dir is not None:
             raise ValueError(
                 "pipeline.filters need the tile images, but slide_feat_dir imports "

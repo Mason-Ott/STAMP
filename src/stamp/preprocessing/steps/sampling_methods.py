@@ -259,8 +259,8 @@ def _kmeans(
 
 _MEASURED: dict[tuple[str, str], dict[tuple[float, float], object]] = {}
 _MEASURED_SLIDES = 32
-"""Measurements of the most recent slides, so the spare-tile pass (which asks for
-the same slide again) does not read and measure its tiles a second time."""
+"""Measurements of the most recent slides, so asking for the same slide
+again does not read and measure its tiles a second time."""
 
 
 def read_tiles[T](bag: Bag, rows: Rows, measure: Callable[[Image.Image], T]) -> list[T]:

@@ -309,30 +309,81 @@ def _foreground_coords(
     slide: openslide.AbstractSlide,
     tile_size_slide_px: SlidePixels,
     brightness_cutoff: int | None,
+    tiles_per_side: int = 1,
 ) -> Iterator[_XYCoords[SlidePixels]]:
-    """Yields coordinates of tiles which aren't too bright and thus probably not background"""
-    supertile_thumb_size = np.ceil(
-        np.array(slide.dimensions) / tile_size_slide_px
-    ).astype(np.uint32)
-    # We resize a second time because differences in rounding
-    thumb_grayscale = np.array(
-        slide.get_thumbnail(tuple(supertile_thumb_size.astype(np.uint32) * 2))
-        .resize(tuple(supertile_thumb_size))
-        .convert("I")
-    )
+    """Yields coordinates of tiles which aren't too bright and thus probably not background
+
+    For supertiles, `tiles_per_side` is how many tiles they are wide: a supertile is
+    yielded if any of its tiles is dark enough. Its mean would lose small pieces of
+    tissue on a supertile that is mostly glass.
+    """
     # `brightness_cutoff is None` includes all tiles
     is_foreground = (
-        thumb_grayscale < brightness_cutoff
+        _darkest_tile(slide, tile_size_slide_px, tiles_per_side) < brightness_cutoff
         if brightness_cutoff is not None
-        else cast(npt.NDArray[np.bool_], np.full_like(thumb_grayscale, True))
+        else None
     )
 
     for y_slide_px in range(0, slide.dimensions[1], tile_size_slide_px):
         for x_slide_px in range(0, slide.dimensions[0], tile_size_slide_px):
-            if is_foreground[
-                y_slide_px // tile_size_slide_px, x_slide_px // tile_size_slide_px
-            ]:
+            if (
+                is_foreground is None
+                or is_foreground[
+                    y_slide_px // tile_size_slide_px, x_slide_px // tile_size_slide_px
+                ]
+            ):
                 yield _XYCoords(SlidePixels(x_slide_px), SlidePixels(y_slide_px))
+
+
+def _darkest_tile(
+    slide: openslide.AbstractSlide, supertile_size_slide_px: int, tiles_per_side: int
+) -> npt.NDArray[np.float64]:
+    """Mean grey value of the darkest tile of each supertile, as rows x columns."""
+    brightness = _tile_brightness(
+        slide, SlidePixels(supertile_size_slide_px // tiles_per_side)
+    )
+    for axis in (0, 1):
+        starts = np.arange(0, brightness.shape[axis], tiles_per_side)
+        brightness = np.minimum.reduceat(brightness, starts, axis=axis)
+    return brightness
+
+
+_THUMBNAIL_PX_PER_TILE = 8
+
+
+def _tile_brightness(
+    slide: openslide.AbstractSlide, tile_size_slide_px: SlidePixels
+) -> npt.NDArray[np.float64]:
+    """Mean grey value (0-255) of each tile of the slide, as rows x columns.
+
+    Each tile is averaged over the thumbnail pixels it covers itself. The slide is
+    rarely a whole number of tiles wide, so squeezing the thumbnail into a grid of
+    one pixel per tile would shift the tiles against it, by up to a whole tile at
+    the right and bottom of the slide. Tiles that extend past the slide are averaged
+    over the part inside it.
+    """
+    n_columns, n_rows = (
+        np.ceil(np.array(slide.dimensions) / tile_size_slide_px).astype(int).tolist()
+    )
+    thumbnail = np.asarray(
+        slide.get_thumbnail(
+            (n_columns * _THUMBNAIL_PX_PER_TILE, n_rows * _THUMBNAIL_PX_PER_TILE)
+        ).convert("L"),
+        dtype=np.float64,
+    )
+
+    def tile_means(values: npt.NDArray, n: int, slide_px: int) -> npt.NDArray:
+        """Means over the n tiles along the first axis. A thumbnail pixel on the
+        border of two tiles counts for each by the share of it that is inside."""
+        edges_px = np.minimum(np.arange(n + 1) * tile_size_slide_px, slide_px)
+        edges = edges_px * len(values) / slide_px
+        whole = np.minimum(edges.astype(int), len(values) - 1)
+        sum_before = np.concatenate([np.zeros_like(values[:1]), values.cumsum(axis=0)])
+        sums = sum_before[whole] + (edges - whole)[:, None] * values[whole]
+        return np.diff(sums, axis=0) / np.diff(edges)[:, None]
+
+    by_row = tile_means(thumbnail, n_rows, slide.dimensions[1])
+    return tile_means(by_row.T, n_columns, slide.dimensions[0]).T
 
 
 def _has_enough_texture(tile: Image.Image, cutoff: float) -> bool:
@@ -380,6 +431,7 @@ def _supertiles(
             slide=slide,
             tile_size_slide_px=supertile_size_slide_px,
             brightness_cutoff=brightness_cutoff,
+            tiles_per_side=len_of_supertile_in_tiles,
         ):
             future = executor.submit(
                 lambda x_slide_px, y_slide_px: _Tile(

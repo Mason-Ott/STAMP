@@ -70,6 +70,7 @@ def bounded_supertiles(
             slide=slide,
             tile_size_slide_px=supertile_size_slide_px,
             brightness_cutoff=brightness_cutoff,
+            tiles_per_side=len_of_supertile_in_tiles,
         )
     )
     limit = max(1, max_workers * IN_FLIGHT_PER_WORKER)

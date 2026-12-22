@@ -215,17 +215,11 @@ def _step_settings(
     return ""
 
 
-_FILL = {"black": "0 (black)", "white": "255 (white)", "tissue": "the tile's mean tissue colour"}
-
-
 def _filters_text(cfg: PipelineConfig) -> str:
     filters = cfg.filters
     removed = []
     if filters.pen is not None:
-        kinds = filters.pen_kinds_before_stain
         text = f"pen marks ({filters.pen.model_dump_json()})"
-        if filters.pen_after_stain:
-            text = f"pen marks of kind {', '.join(kinds) or 'none'} ({filters.pen.model_dump_json()})"
         removed.append(text)
         if filters.pen_dilation:
             removed.append(
@@ -248,7 +242,7 @@ def _filters_text(cfg: PipelineConfig) -> str:
     if filters.mask_background:
         parts.append(
             f"background pixels (grey >= {filters.background_cutoff}, patches under "
-            f"{filters.mask_hole_px} px kept) set to {_FILL[filters.mask_fill]} before feature extraction"
+            f"{filters.mask_hole_px} px kept) set to white before feature extraction"
         )
     if filters.stain_tissue_only and not filters.mask_background:
         parts.append(
@@ -266,13 +260,8 @@ def _filters_text(cfg: PipelineConfig) -> str:
             ),
         ]
         parts.append(
-            f"{' and '.join(found)} set to {_FILL[filters.mask_fill]} before feature extraction "
+            f"{' and '.join(found)} set to white before feature extraction "
             "(tiles are kept)"
-        )
-    if filters.pen_after_stain:
-        parts.append(
-            f"{', '.join(filters.pen_after_stain)} removed after stain normalisation "
-            f"(replaced from {cfg.sampling.spare_tiles} spare tiles per patient)"
         )
     return "; ".join(parts)
 

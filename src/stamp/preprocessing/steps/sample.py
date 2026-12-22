@@ -125,10 +125,9 @@ def run(
     write_bag(output, sampled)
 
     if overview_dir is not None:
-        n_spare = sampled.sampling.n_spare if sampled.sampling else 0
         _save_overview(
             full,
-            sampled.select(np.arange(len(sampled) - n_spare)),
+            sampled,
             patient,
             overview_dir / f"{patient.file_stem}.png",
             overview_max_dimension,
@@ -153,44 +152,13 @@ def sample_bag(bag: Bag, settings: SamplingConfig, rng: np.random.Generator) -> 
     )
     sampled = _pad(bag, chosen, settings)
 
-    n_spare = 0
-    if settings.spare_tiles:
-        # Drawn after the tiles above, so those are the same with or without spares.
-        spares = _spares(bag, rows_per_slide, chosen, sampler, settings, rng)
-        sampled = sampled.append(bag.select(spares))
-        n_spare = len(spares)
-
     summary = SamplingSummary(
         settings=settings.model_dump(),
         n_available=int(available.sum()),
         n_unique=len(chosen),
         per_slide=quota.tolist(),
-        n_spare=n_spare,
     )
     return dataclasses.replace(sampled, sampling=summary)
-
-
-def _spares(
-    bag: Bag,
-    rows_per_slide: list[Rows],
-    chosen: Rows,
-    sampler: Sampler,
-    settings: SamplingConfig,
-    rng: np.random.Generator,
-) -> Rows:
-    """`settings.spare_tiles` more rows, by the same strategy, from the tiles that
-    were not chosen (fewer if there are not enough left)."""
-    left = [np.setdiff1d(rows, chosen) for rows in rows_per_slide]
-    available = np.array([len(rows) for rows in left], dtype=np.int64)
-    quota = allocate(
-        available, settings.spare_tiles, redistribute=settings.redistribute
-    )
-    picked = [
-        sampler(bag, rows, int(n), settings, rng)
-        for rows, n in zip(left, quota, strict=True)
-        if n > 0
-    ]
-    return np.concatenate(picked or [np.zeros(0, np.int64)])
 
 
 def allocate(available: npt.ArrayLike, budget: int, *, redistribute: bool) -> Rows:

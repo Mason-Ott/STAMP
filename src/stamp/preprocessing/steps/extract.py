@@ -8,17 +8,12 @@ run through the model once, and zero-padding rows get all-zero features.
 What the model sees of a tile (see `prepare_tile`), in this order:
   1. the masks: the background mask, if `mask_background` (glass pixels found on
      the raw tile), and the pen mask, if `pen_mask` (ink found on the whole slide,
-     plus black ink per tile). Masked pixels are set to `mask_fill` (black by
-     default) in the end;
+     plus black ink per tile). Masked pixels are set to white in the end;
   2. stain normalisation, if any, estimated from and applied to the non-masked
      pixels only. With `stain_scope: slide` the stain is not estimated per tile
      but once per slide (`SlideMacenko`), from tissue pixels pooled over random
      tiles of that slide, with red blood cells handled as `rbc` says;
-  3. pen detection of the kinds in `late_pen_kinds`, on the normalised tile
-     (masked pixels counted as glass). A tile found is dropped from the bag and
-     the next unflagged spare tile (rows after the sampled ones, see
-     `SamplingSummary.n_spare`) takes its place;
-  4. the masked pixels are set to `mask_fill` (0 by default).
+  3. the masked pixels are set to white.
 """
 
 import dataclasses
@@ -36,10 +31,7 @@ from torch.utils.data import DataLoader, Dataset
 from stamp.preprocessing.data.bags import Bag, read_bag, write_bag
 from stamp.preprocessing.extractor import Extractor
 from stamp.preprocessing.slides.filters import (
-    PenKind,
-    PenRule,
     background_mask,
-    pen_kind,
 )
 from stamp.preprocessing.slides.pen_mask import (
     PenMaskRule,
@@ -72,21 +64,15 @@ class ExtractionSettings:
     stain_reference: Path | None = None
     """Recolour each tile to match this image before the model sees it."""
     mask_background: bool = False
-    """Set the background pixels of each tile to 0 (see `background_mask`)."""
+    """Set the background pixels of each tile to white (see `background_mask`)."""
     background_cutoff: int = 220
     mask_hole_px: int = 200
     mask_outer_only: bool = False
     """Mask only background touching the tile border (see `background_mask`)."""
     stain_tissue_only: bool = False
-    """Estimate the stain on tissue pixels only but set no pixel to `mask_fill`."""
-    mask_fill: str = "black"
-    """What masked pixels become: black (0), white (255) or tissue (mean colour of
-    the non-masked pixels after stain normalisation, white if there are none)."""
-    late_pen: PenRule | None = None
-    late_pen_kinds: tuple[PenKind, ...] = ()
-    """Pen kinds to look for on the normalised tile (needs `late_pen`)."""
+    """Estimate the stain on tissue pixels only but mask no pixel."""
     pen_mask: PenMaskRule | None = None
-    """Set the ink pixels of each tile to 0 and leave them out of the stain estimate."""
+    """Set the ink pixels of each tile to white and leave them out of the stain estimate."""
     stain_scope: str = "tile"
     """tile: the stain is estimated on every tile. slide: once per slide (see
     `StainConfig.scope`)."""
@@ -115,17 +101,10 @@ def extract_features(
     bag: Bag, extractor: Extractor, settings: ExtractionSettings
 ) -> Bag:
     """`bag` with features for every row."""
-    n_pen_removed = None
-    if settings.late_pen_kinds:
-        bag, n_pen_removed = _swap_in_spares(bag, settings)
-    elif bag.sampling is not None and bag.sampling.n_spare:
-        bag = _without_spares(bag)
     rows, lookup = bag.distinct_tiles()
     if len(rows) == 0:
         raise ValueError("bag has no tiles to extract features from")
 
-    if settings.late_pen_kinds and settings.stain_scope == "slide":
-        raise ValueError("pen_after_stain can't be combined with stain.scope: slide")
     locations = _tile_locations(bag, rows)
     distinct_feats, n_stain_failed = _run_model(
         extractor,
@@ -150,91 +129,7 @@ def extract_features(
         extractor=str(extractor.identifier),
         stain=stain,
         stain_failed=n_stain_failed,
-        pen_after_stain_removed=n_pen_removed,
     )
-
-
-def _without_spares(bag: Bag) -> Bag:
-    """`bag` without its spare rows."""
-    assert bag.sampling is not None
-    n_spare = bag.sampling.n_spare
-    return dataclasses.replace(
-        bag.select(np.arange(len(bag) - n_spare)),
-        sampling=dataclasses.replace(bag.sampling, n_spare=0),
-    )
-
-
-def _swap_in_spares(bag: Bag, settings: ExtractionSettings) -> tuple[Bag, int]:
-    """Look at every sampled and spare tile as the model would see it, drop the
-    sampled tiles with pen, and fill their places from the spares that have none
-    (in order). Returns the bag, with the places filled, and how many sampled
-    tiles were removed. Rows stay in raster order within each slide. If the spares
-    run out, the bag is padded by repeating its tiles up to its original size."""
-    n_spare = bag.sampling.n_spare if bag.sampling else 0
-    n_sampled = len(bag) - n_spare
-
-    rows, lookup = bag.distinct_tiles()
-    flags = _classify(bag, rows, settings)
-    row_flagged = np.zeros(len(bag), bool)
-    row_flagged[np.flatnonzero(bag.mask)] = flags[lookup]
-
-    sampled = np.arange(n_sampled)
-    keep = sampled[~row_flagged[:n_sampled] | ~bag.mask[:n_sampled]]
-    n_removed = n_sampled - len(keep)
-    spares = np.arange(n_sampled, len(bag))
-    replacements = spares[~row_flagged[spares]][:n_removed]
-    chosen = np.concatenate([keep, replacements])
-    chosen = chosen[np.lexsort((bag.tile_idx[chosen], bag.slide_idx[chosen]))]
-    name = bag.patient.group_key if bag.patient else bag.slides[0].slide_id
-    if len(chosen) < n_sampled:
-        _logger.warning(
-            f"{name}: {n_sampled - len(chosen)} pen tiles could not be replaced "
-            "(no spare tiles left); repeating tiles to fill the bag"
-        )
-        chosen = np.resize(chosen, n_sampled) if len(chosen) else chosen
-    if n_removed:
-        _logger.info(
-            f"{name}: removed {n_removed} of {n_sampled} tiles as "
-            f"{'/'.join(settings.late_pen_kinds)} after stain normalisation"
-        )
-
-    result = bag.select(chosen)
-    assert bag.sampling is not None or n_spare == 0
-    if bag.sampling is not None:
-        distinct, _ = result.distinct_tiles()
-        per_slide = np.bincount(
-            result.slide_idx[distinct], minlength=len(result.slides)
-        )
-        result = dataclasses.replace(
-            result,
-            sampling=dataclasses.replace(
-                bag.sampling,
-                n_unique=len(distinct),
-                per_slide=per_slide.tolist(),
-                n_spare=0,
-            ),
-        )
-    return result, n_removed
-
-
-def _classify(
-    bag: Bag, rows: npt.NDArray[np.int64], settings: ExtractionSettings
-) -> npt.NDArray[np.bool_]:
-    """For each of the tiles at `rows`: whether it has pen after normalisation."""
-    normaliser = _normaliser(settings)
-    dataset = _TileImages(
-        _tile_locations(bag, rows), None, normaliser, settings, flags_only=True
-    )
-    loader = DataLoader(
-        dataset,
-        batch_size=settings.batch_size,
-        num_workers=settings.num_workers,
-        shuffle=False,
-    )
-    try:
-        return np.concatenate([flags.numpy() for flags in loader])
-    finally:
-        dataset.close()
 
 
 def _slide_pen_masks(
@@ -273,10 +168,9 @@ def prepare_tile(
     normaliser: StainNormaliser | None,
     settings: ExtractionSettings,
     ink: np.ndarray | None = None,
-) -> tuple[Image.Image, bool, bool]:
-    """The tile as the model sees it, whether it was normalised (False: it could
-    not be, and is raw), and whether it has pen of `settings.late_pen_kinds` once
-    normalised. `ink`: the pixels of the slide's colour ink in this tile, if any.
+) -> tuple[Image.Image, bool]:
+    """The tile as the model sees it, and whether it was normalised (False: it could
+    not be, and is raw). `ink`: the pixels of the slide's colour ink in this tile, if any.
     See the module docstring for the order of the work."""
     tile = tile.convert("RGB")
     background = None
@@ -311,41 +205,11 @@ def prepare_tile(
         except StainFailure:
             normalised = False
 
-    has_pen = False
-    if settings.late_pen_kinds and settings.late_pen is not None:
-        looked_at = _glass_for_masked(tile, background)
-        has_pen = (
-            pen_kind(looked_at, settings.late_pen, settings.late_pen_kinds) is not None
-        )
     if background is not None:
         pixels = np.asarray(tile).copy()
-        pixels[background] = _fill_colour(pixels, background, settings.mask_fill)
+        pixels[background] = 255
         tile = Image.fromarray(pixels, mode="RGB")
-    return tile, normalised, has_pen
-
-
-def _fill_colour(
-    pixels: npt.NDArray[np.uint8], masked: npt.NDArray[np.bool_], fill: str
-) -> npt.NDArray[np.uint8] | int:
-    """The value masked pixels are set to (see `ExtractionSettings.mask_fill`)."""
-    if fill == "black":
-        return 0
-    if fill == "white":
-        return 255
-    if fill == "tissue":
-        if masked.all():
-            return 255
-        return pixels[~masked].reshape(-1, 3).mean(axis=0).round().astype(np.uint8)
-    raise ValueError(f"unknown mask_fill {fill!r}")
-
-
-def _glass_for_masked(tile: Image.Image, background: np.ndarray | None) -> Image.Image:
-    """`tile` with the masked pixels white, so they can't look like ink."""
-    if background is None:
-        return tile
-    pixels = np.asarray(tile).copy()
-    pixels[background] = 255
-    return Image.fromarray(pixels, mode="RGB")
+    return tile, normalised
 
 
 def _tile_locations(
@@ -404,7 +268,7 @@ def _run_model(
 class _TileImages(Dataset):
     """Transformed tile images, read from the tile cache and prepared (see
     `prepare_tile`), with a flag that is False for a tile the stain normaliser had
-    to leave as it was. With `flags_only`: just whether each tile has pen."""
+    to leave as it was."""
 
     def __init__(
         self,
@@ -413,7 +277,6 @@ class _TileImages(Dataset):
         normaliser: StainNormaliser | None,
         settings: ExtractionSettings,
         *,
-        flags_only: bool = False,
         pen_masks: dict[str, SlidePenMask | None] | None = None,
         tile_size_px: int = 224,
         slide_stains: dict[str, StainNormaliser] | None = None,
@@ -423,7 +286,6 @@ class _TileImages(Dataset):
         self._transform = transform
         self._normaliser = normaliser
         self._settings = settings
-        self._flags_only = flags_only
         self._pen_masks = pen_masks or {}
         self._tile_size_px = tile_size_px
         self._reader = TileReader()
@@ -439,14 +301,12 @@ class _TileImages(Dataset):
             if slide_ink is None
             else slide_ink.for_tile(position, self._tile_size_px)
         )
-        tile, normalised, has_pen = prepare_tile(
+        tile, normalised = prepare_tile(
             self._reader.read(cache_file, position),
             self._slide_stains.get(cache_file, self._normaliser),
             self._settings,
             ink,
         )
-        if self._flags_only:
-            return has_pen
         return self._transform(tile), normalised
 
     def close(self) -> None:

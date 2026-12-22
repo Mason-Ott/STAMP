@@ -161,9 +161,16 @@ def test_backward_compatability(tmp_path: Path) -> None:
             just_extracted_order
         ]
 
-    assert torch.allclose(just_extracted_coords, reference_coords), (
-        f"extracted {extractor} coordinates differ from those made with stamp version {reference_version}"
+    # The reference was made when the brightness filter could judge a tile by its
+    # neighbour, so the tiles found differ a little: compare those in both.
+    distance = torch.cdist(reference_coords.double(), just_extracted_coords.double())
+    nearest, match = distance.min(dim=1)
+    shared = nearest < 0.01
+    assert shared.float().mean() > 0.95, (
+        f"only {int(shared.sum())} of the {len(shared)} tiles made with stamp version {reference_version} were found"
     )
+    reference_feats = reference_feats[shared]
+    just_extracted_feats = just_extracted_feats[match[shared]]
     assert torch.allclose(just_extracted_feats, reference_feats, atol=1e-3), (
         f"extracted {extractor} features differ from those made with stamp version {reference_version}"
     )

@@ -224,7 +224,6 @@ def classify(tile: Image.Image, filters: FiltersConfig) -> str | None:
             kind := pen_kind(
                 tile,
                 filters.pen,
-                filters.pen_kinds_before_stain,
                 blue_min_green=(
                     filters.pen_grow.blue_min_green if filters.pen_grow else None
                 ),

@@ -253,7 +253,13 @@ def _base_tag(pre: PreprocessingConfig, cfg: PipelineConfig) -> str:
     if cfg.slide_feat_dir is not None:
         digest = _digest(str(cfg.slide_feat_dir.resolve()), cfg.drop_edge_tiles)
         return f"imported_{digest}"
-    digest = _digest(pre.brightness_cutoff, pre.canny_cutoff, cfg.drop_edge_tiles)
+    # With the tiling version, so positions found by an older tiler aren't reused.
+    digest = _digest(
+        pre.brightness_cutoff,
+        pre.canny_cutoff,
+        cfg.drop_edge_tiles,
+        pre.tiling_version,
+    )
     return f"{pre.tile_size_um:g}um_{pre.tile_size_px}px_{digest}"
 
 
@@ -351,13 +357,39 @@ def build_plan(
     return plan
 
 
+def _base_extraction(
+    pre: PreprocessingConfig, cfg: PipelineConfig
+) -> extract.ExtractionSettings:
+    return extract.ExtractionSettings(
+        device=str(pre.device), batch_size=cfg.batch_size, num_workers=cfg.num_workers
+    )
+
+
+def extraction_settings(
+    pre: PreprocessingConfig, cfg: PipelineConfig
+) -> extract.ExtractionSettings:
+    """What the `extract` step does to the tiles: masks and stain normalisation."""
+    return dataclasses.replace(
+        _base_extraction(pre, cfg),
+        stain_method=cfg.stain.method,
+        stain_reference=cfg.stain.reference,
+        stain_scope=cfg.stain.scope,
+        stain_slide_tiles=cfg.stain.slide_tiles,
+        rbc=cfg.stain.rbc,
+        rbc_reference=cfg.stain.rbc_reference or cfg.stain.reference,
+        mask_background=cfg.filters.mask_background,
+        background_cutoff=cfg.filters.background_cutoff,
+        mask_hole_px=cfg.filters.mask_hole_px,
+        stain_tissue_only=cfg.filters.stain_tissue_only,
+        mask_outer_only=cfg.filters.mask_outer_only,
+        pen_mask=cfg.filters.pen_mask,
+    )
+
+
 def _runners(
     pre: PreprocessingConfig, cfg: PipelineConfig, layout: Layout, models: ModelLoaders
 ) -> dict[StepName, Callable[..., None]]:
     """The function that does each step's work, with its settings bound."""
-    extraction = extract.ExtractionSettings(
-        device=str(pre.device), batch_size=cfg.batch_size, num_workers=cfg.num_workers
-    )
     runners: dict[StepName, Callable[..., None]] = {
         StepName.TILE: partial(
             tile.run,
@@ -379,7 +411,7 @@ def _runners(
             ),
         ),
         StepName.EXTRACT_SLIDES: partial(
-            extract.run, extractor=models.extractor, settings=extraction
+            extract.run, extractor=models.extractor, settings=_base_extraction(pre, cfg)
         ),
         StepName.COMBINE: partial(
             combine.run,
@@ -396,24 +428,7 @@ def _runners(
         StepName.EXTRACT: partial(
             extract.run,
             extractor=models.extractor,
-            settings=dataclasses.replace(
-                extraction,
-                stain_method=cfg.stain.method,
-                stain_reference=cfg.stain.reference,
-                stain_scope=cfg.stain.scope,
-                stain_slide_tiles=cfg.stain.slide_tiles,
-                rbc=cfg.stain.rbc,
-                rbc_reference=cfg.stain.rbc_reference or cfg.stain.reference,
-                mask_background=cfg.filters.mask_background,
-                background_cutoff=cfg.filters.background_cutoff,
-                mask_hole_px=cfg.filters.mask_hole_px,
-                mask_fill=cfg.filters.mask_fill,
-                stain_tissue_only=cfg.filters.stain_tissue_only,
-                mask_outer_only=cfg.filters.mask_outer_only,
-                pen_mask=cfg.filters.pen_mask,
-                late_pen=cfg.filters.pen if cfg.filters.pen_after_stain else None,
-                late_pen_kinds=cfg.filters.pen_after_stain,
-            ),
+            settings=extraction_settings(pre, cfg),
         ),
         StepName.AGGREGATE: partial(
             aggregate.run,
@@ -508,12 +523,16 @@ def _identity(config: dict[str, Any]) -> dict[str, Any]:
     pre, pipeline = config["preprocessing"], config["pipeline"]
     return {
         "sampling": _sampling_identity(pipeline["sampling"]),
-        "stain": _stain_identity(pipeline.get("stain")),
+        "stain": _stain_identity(pipeline.get("stain"), pipeline.get("filters")),
         "filters": _filters_identity(pipeline.get("filters")),
         "order": pipeline["order"],
         "drop_edge_tiles": pipeline["drop_edge_tiles"],
         "virtual_gap_tiles": pipeline["virtual_gap_tiles"],
         "slide_feat_dir": pipeline["slide_feat_dir"],
+        # imported features don't come from this pipeline's tiler
+        "tiling_version": None
+        if pipeline["slide_feat_dir"]
+        else pre.get("tiling_version", 1),
         **{
             key: pre[key]
             for key in (
@@ -553,7 +572,6 @@ def _filters_identity(filters: dict[str, Any] | None) -> dict[str, Any] | None:
         ("pen_dilation", 0),
         ("pen_grow", None),
         ("mask_background", False),
-        ("mask_fill", "black"),
         ("stain_tissue_only", False),
         ("mask_outer_only", False),
         ("pen_mask", None),
@@ -562,12 +580,20 @@ def _filters_identity(filters: dict[str, Any] | None) -> dict[str, Any] | None:
     ):
         if identity.get(key, default) == default:
             identity.pop(key, None)
-    if "mask_background" not in identity:
+    # Only matters if something is masked. Configs without it are from when masked
+    # pixels were black.
+    masks = "mask_background" in identity or "pen_mask" in identity
+    fill = identity.pop("mask_fill", "black")
+    if masks:
+        identity["mask_fill"] = fill
+    if "mask_background" not in identity and "stain_tissue_only" not in identity:
         identity.pop("mask_hole_px", None)
     return identity
 
 
-def _stain_identity(stain: dict[str, Any] | None) -> dict[str, Any] | None:
+def _stain_identity(
+    stain: dict[str, Any] | None, filters: dict[str, Any] | None
+) -> dict[str, Any] | None:
     """The stain settings that shape results; None when normalisation is off (also
     for configs recorded before it existed)."""
     if not stain or stain["method"] == "none":
@@ -576,6 +602,9 @@ def _stain_identity(stain: dict[str, Any] | None) -> dict[str, Any] | None:
     if stain.get("scope", "tile") == "slide":
         for key in ("scope", "slide_tiles", "rbc", "rbc_reference"):
             identity[key] = stain.get(key)
+        # which pixels count as glass decides what the slide's stain is fitted on
+        for key, default in (("background_cutoff", 220), ("mask_hole_px", 200)):
+            identity[key] = (filters or {}).get(key, default)
     return identity
 
 

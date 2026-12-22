@@ -75,13 +75,13 @@ def settings(**kwargs) -> ExtractionSettings:
     )
 
 
-def test_ink_pixels_become_zero_and_the_rest_of_the_tile_stays():
+def test_ink_pixels_become_white_and_the_rest_of_the_tile_stays():
     tile = Image.fromarray(picture()[40:104, 40:104].copy())
     ink = np.zeros((64, 64), bool)
     ink[10:20, :] = True
-    out, normalised, _ = prepare_tile(tile, None, settings(), ink)
+    out, normalised = prepare_tile(tile, None, settings(), ink)
     pixels = np.asarray(out)
-    assert (pixels[10:20] == 0).all()
+    assert (pixels[10:20] == 255).all()
     assert np.array_equal(pixels[30:], np.asarray(tile)[30:])
 
 
