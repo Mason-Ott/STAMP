@@ -80,6 +80,8 @@ class ExtractionSettings:
     stain_slide_tiles: int = 250
     rbc: str = "include"
     """slide scope: how red blood cells are treated (see `StainConfig.rbc`)."""
+    rbc_min_px: int = 0
+    """Red spots of fewer pixels than this are tissue, not red blood cells."""
     rbc_reference: Path | None = None
     """rbc "normalise": the image whose red blood cells are the target colour."""
     max_white: float | None = None
@@ -410,7 +412,11 @@ def _fit_slide_stain(
             yield np.asarray(tile), unusable | ink_mask(np.asarray(tile), rule, ink)
 
     try:
-        tissue, blood = collect_slide_pixels(tiles(), settings.rbc)
+        tissue, blood = collect_slide_pixels(
+            tiles(), settings.rbc, settings.rbc_min_px
+        )
     finally:
         reader.close()
-    return SlideMacenko(reference, tissue, settings.rbc, blood, target)
+    return SlideMacenko(
+        reference, tissue, settings.rbc, blood, target, settings.rbc_min_px
+    )

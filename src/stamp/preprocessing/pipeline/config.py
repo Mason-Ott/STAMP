@@ -361,6 +361,12 @@ class StainConfig(BaseModel):
     standard deviation of the slide's red blood cell pixels to those of
     `rbc_reference` (raw if the slide has too few)."""
 
+    rbc_min_px: int = Field(default=0, ge=0)
+    """rbc other than include: red spots of fewer touching pixels than this (in the
+    tile as the model gets it) are treated as tissue, since pink tissue and the edges
+    of nuclei can be red enough too. 0: off. A red blood cell of 7 um is about 30 pixels
+    in a 224 px tile of 256 um."""
+
     rbc_reference: Path | None = None
     """rbc: normalise only: image whose red blood cell pixels are the target
     colour. Defaults to `reference`, which then needs enough of them (e.g. a mosaic
@@ -388,6 +394,8 @@ class StainConfig(BaseModel):
             raise ValueError("stain.scope: slide needs stain.method: macenko")
         if self.scope == "tile" and self.rbc != "include":
             raise ValueError("stain.rbc needs stain.scope: slide")
+        if self.rbc_min_px and self.rbc == "include":
+            raise ValueError("stain.rbc_min_px needs stain.rbc other than include")
         if self.rbc_reference is not None:
             if self.rbc != "normalise":
                 raise ValueError("stain.rbc_reference needs stain.rbc: normalise")

@@ -7,6 +7,7 @@ from PIL import Image
 pytest.importorskip("torchstain")
 
 from stamp.preprocessing.pipeline.config import FiltersConfig, StainConfig  # noqa: E402
+from stamp.preprocessing.pipeline.plan import _stain_identity  # noqa: E402
 from stamp.preprocessing.slides.filters import he_fraction, rbc_pixels  # noqa: E402
 from stamp.preprocessing.stain import (  # noqa: E402
     Macenko,
@@ -46,6 +47,24 @@ def test_rbc_pixels_find_saturated_red_but_not_pink_or_purple():
     assert rbc_pixels(solid((190, 30, 30))).mean() > 0.95
     assert rbc_pixels(solid((220, 130, 170))).mean() == 0  # eosin pink
     assert rbc_pixels(solid((90, 60, 150))).mean() == 0  # haematoxylin purple
+
+
+def test_rbc_min_px_drops_small_spots_but_keeps_whole_cells():
+    tile = np.array(solid((220, 130, 170)))
+    tile[10:12, 10:13] = (190, 30, 30)  # 6 px
+    tile[40:46, 40:46] = (190, 30, 30)  # 36 px
+    assert rbc_pixels(tile).sum() == 42
+    kept = rbc_pixels(tile, 15)
+    assert kept.sum() == 36 and kept[40:46, 40:46].all()
+    assert rbc_pixels(tile, 36).sum() == 36
+    assert rbc_pixels(tile, 37).sum() == 0
+
+
+def test_rbc_min_px_only_counts_as_a_change_when_set():
+    base = {"method": "macenko", "reference": "r", "scope": "slide", "rbc": "raw"}
+    old = _stain_identity(base, None)
+    assert _stain_identity({**base, "rbc_min_px": 0}, None) == old
+    assert _stain_identity({**base, "rbc_min_px": 15}, None) != old
 
 
 def slide_fit(rbc, with_blood=True):

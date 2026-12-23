@@ -115,6 +115,9 @@ pipeline:
   matching their optical-density mean/std to the red blood cells of `stain.rbc_reference`,
   default `stain.reference`; raw on a slide with < 2000 of them). Red blood cell share
   varies from 0.1% to 12% between slides, and including them rotates the eosin vector by up to ~19 degrees.
+- **`stain.rbc_min_px`** (default 0 = off): red spots of fewer touching pixels than this are
+  treated as tissue, because eosin-rich tissue and the edges of nuclei can be just as red. A
+  red blood cell (7 um) is about 30 pixels in a 224 px tile of 256 um; 15 is half of one.
 - **`filters.min_he_fraction`** removes tiles in which less than this share of pixels is
   pink/red/purple (grey, black, blue/green-only and glass tiles have ~0, tumour tiles mostly > 0.5; 0.1
   removes about 4% of ordinary tiles). `min_tissue` counts any non-white pixel as tissue.

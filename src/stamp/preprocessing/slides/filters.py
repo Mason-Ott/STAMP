@@ -332,9 +332,10 @@ def he_fraction(tile: Image.Image) -> float:
     return float(he_pixels(tile).mean())
 
 
-def rbc_pixels(tile: Image.Image | np.ndarray) -> np.ndarray:
+def rbc_pixels(tile: Image.Image | np.ndarray, min_px: int = 0) -> np.ndarray:
     """Boolean (h, w): saturated red pixels, i.e. red blood cells (eosin is pinker
-    and paler). Small specks are removed."""
+    and paler). Specks thinner than 2 pixels are removed, and so are spots of fewer
+    than `min_px` touching pixels (also diagonally)."""
     rgb = np.asarray(tile.convert("RGB") if isinstance(tile, Image.Image) else tile)
     hue, sat, val = _hue_sat_val(rgb)
     red = (
@@ -343,4 +344,8 @@ def rbc_pixels(tile: Image.Image | np.ndarray) -> np.ndarray:
         & (val > RBC_MIN_VALUE)
         & (rgb[..., 0].astype(np.float32) > RBC_RED_OVER_BLUE * rgb[..., 2])
     )
-    return ndimage.binary_opening(red, structure=np.ones((2, 2)))
+    red = ndimage.binary_opening(red, structure=np.ones((2, 2)))
+    if min_px > 1 and red.any():
+        labels, _ = ndimage.label(red, structure=np.ones((3, 3)))
+        red &= np.bincount(labels.ravel())[labels] >= min_px
+    return red

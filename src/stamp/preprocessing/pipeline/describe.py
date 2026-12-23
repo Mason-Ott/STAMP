@@ -342,6 +342,8 @@ def _stain_scope_text(cfg: PipelineConfig) -> str:
         f", estimated once per slide from {cfg.stain.slide_tiles} random tiles "
         f"(tissue pixels only), red blood cells: {cfg.stain.rbc}"
     )
+    if cfg.stain.rbc_min_px:
+        text += f" (spots of at least {cfg.stain.rbc_min_px} px)"
     if cfg.stain.rbc == "normalise":
         text += f" matched to {cfg.stain.rbc_reference or cfg.stain.reference}"
     return text

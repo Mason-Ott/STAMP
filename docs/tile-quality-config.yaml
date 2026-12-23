@@ -83,6 +83,7 @@ pipeline:
     scope: slide
     slide_tiles: 250
     rbc: raw
+    rbc_min_px: 15
     rbc_reference: null
   slide_feat_dir: null
   encoder: null
