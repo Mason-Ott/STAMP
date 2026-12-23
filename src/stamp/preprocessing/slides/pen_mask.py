@@ -18,7 +18,10 @@ across tile borders and into its pale, thin ends:
 
 Black ink is found per tile: pixels that are dark and grey, in tiles where at least
 `black_share` of the pixels are. Folded tissue is dark but purple, and a tile with
-only a few dark pixels is left alone.
+only a few dark pixels is left alone. Thin black fibres and lines are found by
+`black_lines` instead.
+
+`ink_mask` puts everything found on a tile together.
 """
 
 from dataclasses import dataclass
@@ -32,6 +35,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from scipy import ndimage
 
 from stamp.preprocessing.slides.tile_cache import TilePosition, tile_members
+from stamp.preprocessing.slides.tile_quality import blue_teal_ink
 
 
 class PenMaskRule(BaseModel):
@@ -68,6 +72,10 @@ class PenMaskRule(BaseModel):
     """Also mask blue and teal ink found per tile (`tile_quality.blue_teal_ink`), which the slide-level colour
     mask leaves: faint strokes, stroke ends, specks. Pair with `tile_quality.max_blue_ink` to drop the tiles
     where it covers most of the tile."""
+
+    black_lines: bool = False
+    """Also mask black fibres, hairs and thin pen lines found per tile (see `black_lines`), which `black` leaves
+    because they cover far less than `black_share` of a tile."""
 
 
 # Colour ink on the slide picture
@@ -240,3 +248,64 @@ def black_ink(
     if rule.black_dilation_px:
         black = ndimage.binary_dilation(black, iterations=rule.black_dilation_px)
     return black
+
+
+# Black fibres and lines, per tile
+
+_LINE_LENGTH_PX = 16
+
+
+def _long(mask: npt.NDArray[np.bool_]) -> npt.NDArray[np.bool_]:
+    """The connected parts of `mask` whose bounding box is at least `_LINE_LENGTH_PX` across."""
+    labels, _ = ndimage.label(ndimage.binary_dilation(mask))
+    long = [
+        i
+        for i, (rows, cols) in enumerate(ndimage.find_objects(labels), start=1)
+        if np.hypot(rows.stop - rows.start, cols.stop - cols.start) >= _LINE_LENGTH_PX
+    ]
+    return mask & np.isin(labels, long)
+
+
+def black_lines(tile: npt.NDArray[np.uint8]) -> npt.NDArray[np.bool_]:
+    """The black fibres and lines of a height x width x 3 tile, widened by 2 px.
+
+    Darkness does not tell a fibre from a dense nucleus, colour does: how far red and blue
+    lie above green is about 5-15 on a fibre and 25 or more on equally dark nuclei. A line
+    starts where that is certain and is followed into its thinner parts, where tissue
+    (or glass) shines through.
+    """
+    rgb = ndimage.gaussian_filter(tile.astype(np.float32), (1, 1, 0))
+    grey = rgb.mean(axis=-1)
+    purple = (rgb[..., 0] + rgb[..., 2]) / 2 - rgb[..., 1]
+    chroma = rgb.max(axis=-1) - rgb.min(axis=-1)
+    seed = _long((grey < 85) & (purple < 12) & (chroma < 28))
+    if not seed.any():
+        return seed
+    over_tissue = (grey < 145) & (purple < 27) & (chroma < 50)
+    over_glass = (grey < 200) & (purple < 8) & (chroma < 16)
+    line = _long(over_tissue | over_glass | seed)
+    reached = ndimage.binary_propagation(
+        seed, mask=ndimage.binary_dilation(line, iterations=4)
+    )
+    return ndimage.binary_dilation(line & reached, iterations=2)
+
+
+def ink_mask(
+    tile: npt.NDArray[np.uint8],
+    rule: PenMaskRule | None,
+    slide_ink: npt.NDArray[np.bool_] | None = None,
+) -> npt.NDArray[np.bool_]:
+    """Every pixel of a height x width x 3 tile that `rule` masks. `slide_ink`: the slide's
+    colour ink in this tile (`SlidePenMask.for_tile`), if any."""
+    ink = np.zeros(tile.shape[:2], bool)
+    if rule is None:
+        return ink
+    if slide_ink is not None:
+        ink |= slide_ink
+    if (black := black_ink(tile, rule)) is not None:
+        ink |= black
+    if rule.blue_teal:
+        ink |= blue_teal_ink(tile)
+    if rule.black_lines:
+        ink |= black_lines(tile)
+    return ink

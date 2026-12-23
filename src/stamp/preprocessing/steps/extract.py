@@ -36,10 +36,10 @@ from stamp.preprocessing.slides.filters import (
 from stamp.preprocessing.slides.pen_mask import (
     PenMaskRule,
     SlidePenMask,
-    black_ink,
+    ink_mask,
     slide_pen_mask,
 )
-from stamp.preprocessing.slides.tile_quality import blue_teal_ink, white_share
+from stamp.preprocessing.slides.tile_quality import white_share
 from stamp.preprocessing.slides.tile_cache import TilePosition, TileReader
 from stamp.preprocessing.stain import (
     Macenko,
@@ -208,11 +208,9 @@ def prepare_tile(
             settings.mask_outer_only,
         )
     if settings.pen_mask is not None:
-        black = black_ink(np.asarray(tile), settings.pen_mask)
-        blue = blue_teal_ink(tile) if settings.pen_mask.blue_teal else None
-        for found in (ink, black, blue):
-            if found is not None and found.any():
-                background = found if background is None else background | found
+        found = ink_mask(np.asarray(tile), settings.pen_mask, ink)
+        if found.any():
+            background = found if background is None else background | found
     normalised = True
     if normaliser is not None:
         try:
@@ -396,6 +394,10 @@ def _fit_slide_stain(
         len(positions), min(settings.stain_slide_tiles, len(positions)), replace=False
     )
     reader = TileReader()
+    # Blue and teal are no H&E colours, so `collect_slide_pixels` leaves them out itself
+    rule = settings.pen_mask and settings.pen_mask.model_copy(
+        update={"blue_teal": False}
+    )
 
     def tiles():
         for index in chosen:
@@ -405,15 +407,7 @@ def _fit_slide_stain(
                 tile, settings.background_cutoff, settings.mask_hole_px, False
             )
             ink = None if slide_ink is None else slide_ink.for_tile(position, tile_size_px)
-            black = (
-                black_ink(np.asarray(tile), settings.pen_mask)
-                if settings.pen_mask is not None
-                else None
-            )
-            for found in (ink, black):
-                if found is not None and found.any():
-                    unusable = unusable | found
-            yield np.asarray(tile), unusable
+            yield np.asarray(tile), unusable | ink_mask(np.asarray(tile), rule, ink)
 
     try:
         tissue, blood = collect_slide_pixels(tiles(), settings.rbc)

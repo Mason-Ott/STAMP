@@ -238,6 +238,14 @@ def _filters_text(cfg: PipelineConfig) -> str:
         removed.append(
             f"min_he_fraction {filters.min_he_fraction} (share of pink/red/purple pixels)"
         )
+    if filters.min_tissue_after_masking is not None:
+        removed.append(
+            f"tiles with less than {filters.min_tissue_after_masking:.0%} tissue after masking"
+        )
+    if filters.tile_quality is not None:
+        rules = filters.tile_quality.model_dump()
+        on = [f"{k} {v}" for k, v in rules.items() if v not in (None, False)]
+        removed.append(f"tile_quality ({', '.join(on)})")
     parts = ["remove " + ", ".join(removed)] if removed else []
     if filters.mask_background:
         parts.append(
@@ -258,6 +266,8 @@ def _filters_text(cfg: PipelineConfig) -> str:
                 if rule.black
                 else []
             ),
+            *(["blue/teal ink per tile"] if rule.blue_teal else []),
+            *(["black fibres and lines"] if rule.black_lines else []),
         ]
         parts.append(
             f"{' and '.join(found)} set to white before feature extraction "

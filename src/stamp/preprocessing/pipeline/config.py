@@ -220,6 +220,11 @@ class FiltersConfig(BaseModel):
     blue/teal ink (see `TileQualityRule`). `tile_quality: {}` uses the defaults. Measured on the raw tile, so
     it can be combined with `min_he_fraction` (which then also removes mostly-empty tiles)."""
 
+    min_tissue_after_masking: float | None = Field(default=None, gt=0.0, le=1.0)
+    """Remove tiles with less than this share of tissue left once the ink of `pen_mask` is masked: the pixels
+    that are neither ink nor glass (glass as for `mask_background`, so small pale patches inside tissue count as
+    tissue; blood does too). Done in the filter step, so sampling only picks from tiles with enough tissue."""
+
     max_white: float | None = Field(default=None, gt=0.0, le=1.0)
     """Drop tiles whose image, as the model sees it (after the masks and stain normalisation), is at least this
     share near-white (all channels above 235), e.g. a slide-level pen mask that blanked the tile. Dropped tiles
@@ -290,6 +295,7 @@ class FiltersConfig(BaseModel):
             self.pen is not None
             or self.min_tissue is not None
             or self.min_he_fraction is not None
+            or self.min_tissue_after_masking is not None
             or self.tile_quality is not None
         )
 
@@ -303,6 +309,10 @@ class FiltersConfig(BaseModel):
         # setting existed stay the same.
         # only act in the extract step
         exclude = {"mask_background", "mask_hole_px", "pen_mask", "stain_tissue_only", "mask_outer_only", "max_white"}
+        if self.min_tissue_after_masking is None:
+            exclude.add("min_tissue_after_masking")
+        else:  # then the masks decide which tiles stay
+            exclude -= {"pen_mask", "mask_hole_px", "mask_outer_only"}
         if self.tile_quality is None:
             exclude.add("tile_quality")
         if self.pen_dilation == 0:

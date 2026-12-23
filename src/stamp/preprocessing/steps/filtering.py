@@ -7,7 +7,7 @@ later step sees only the tiles kept here.
 
 Filters run in a fixed order and a tile counts for the first one that removes it:
 pen ink, tiles next to pen ink (`pen_dilation`), pale parts of a stroke
-(`pen_grow`), then low tissue. The counts per reason are kept on the slide's
+(`pen_grow`), then low tissue, then the tile's quality. The counts per reason are kept on the slide's
 `SlideInfo.filtered`, logged, and drawn in an overview (`save_visualisations`).
 """
 
@@ -25,12 +25,14 @@ from stamp.preprocessing.data.clinical import Slide
 from stamp.preprocessing.pipeline.config import FiltersConfig
 from stamp.preprocessing.slides.overview import save_filter_overview
 from stamp.preprocessing.slides.filters import (
+    background_mask,
     blue_shift_tiles,
     dark_blue_seed,
     he_fraction,
     pen_kind,
     weak_pen_kinds,
 )
+from stamp.preprocessing.slides.pen_mask import ink_mask, slide_pen_mask
 from stamp.preprocessing.slides.tile_cache import TileReader
 from stamp.preprocessing.slides.tile_quality import measure, reason as quality_reason
 from stamp.preprocessing.steps.sample import tissue_fraction
@@ -39,6 +41,7 @@ _logger = logging.getLogger("stamp")
 
 LOW_TISSUE = "low tissue"
 LOW_COLOUR = "low H&E colour"
+TOO_LITTLE_TISSUE = "too little tissue"
 PEN_DILATION = "pen dilation"
 PEN_KINDS = ("black pen", "blue pen", "green pen", "red pen")
 SHIFT_REACH_TILES = 2
@@ -89,6 +92,12 @@ def filter_bag(
     if slide.cache_file is None:
         raise ValueError(f"{slide.slide_id}: filtering needs the slide's tile cache")
 
+    slide_ink = (
+        slide_pen_mask(slide.cache_file, bag.tile_size_um, filters.pen_mask)
+        if filters.min_tissue_after_masking is not None
+        and filters.pen_mask is not None
+        else None
+    )
     reasons: list[str | None] = []
     weak: list[frozenset[str]] = []
     smalls: list[np.ndarray] = []
@@ -97,7 +106,8 @@ def filter_bag(
         for x, y in bag.coords_slide.tolist():
             tile = reader.read(slide.cache_file, (x, y))
             measures: dict[str, float] = {}
-            reason = classify(tile, filters, measures)
+            ink = slide_ink and slide_ink.for_tile((x, y), tile.width)
+            reason = classify(tile, filters, measures, ink)
             if table is not None:
                 table.append({"x": x, "y": y, "reason": reason or "", **measures})
             if (
@@ -230,11 +240,27 @@ def _dilate_pen(
     ]
 
 
+def tissue_after_masking(
+    tile: Image.Image, filters: FiltersConfig, slide_ink: np.ndarray | None = None
+) -> float:
+    """Share of the tile's pixels that are neither glass nor masked by `pen_mask`."""
+    tile = tile.convert("RGB")
+    glass = background_mask(
+        tile, filters.background_cutoff, filters.mask_hole_px, filters.mask_outer_only
+    )
+    ink = ink_mask(np.asarray(tile), filters.pen_mask, slide_ink)
+    return float((~glass & ~ink).mean())
+
+
 def classify(
-    tile: Image.Image, filters: FiltersConfig, measures: dict[str, float] | None = None
+    tile: Image.Image,
+    filters: FiltersConfig,
+    measures: dict[str, float] | None = None,
+    slide_ink: np.ndarray | None = None,
 ) -> str | None:
     """Why `filters` remove `tile`, or None if it stays. If given, `measures` is filled
-    with the tile-quality measurements (when that filter is on and was reached)."""
+    with the measurements of `min_tissue_after_masking` and `tile_quality` (when that
+    filter is on and was reached). `slide_ink`: the slide's colour ink in this tile."""
     if (
         filters.pen is not None
         and (
@@ -259,6 +285,12 @@ def classify(
         and he_fraction(tile) < filters.min_he_fraction
     ):
         return LOW_COLOUR
+    if filters.min_tissue_after_masking is not None:
+        tissue = tissue_after_masking(tile, filters, slide_ink)
+        if measures is not None:
+            measures["tissue"] = tissue
+        if tissue < filters.min_tissue_after_masking:
+            return TOO_LITTLE_TISSUE
     if filters.tile_quality is not None:
         found = measure(tile)
         if measures is not None:

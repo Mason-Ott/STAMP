@@ -119,12 +119,32 @@ pipeline:
   pink/red/purple (grey, black, blue/green-only and glass tiles have ~0, tumour tiles mostly > 0.5; 0.1
   removes about 4% of ordinary tiles). `min_tissue` counts any non-white pixel as tissue.
 
+## Mask or drop
+
+`docs/tile-quality-config.yaml` masks what is not tissue and drops a tile for two reasons only:
+
+```yaml
+filters:
+  pen_mask: {blue_teal: true, black_lines: true}  # set to white: pen ink, black fibres and lines
+  min_tissue_after_masking: 0.55   # `too little tissue`: less than 55% of the tile is neither glass nor masked
+  tile_quality:                    # `blurred`: the only quality rule left on
+    {min_texture: 1.7, max_black: null, max_flat: null, min_white_point: null, red_wash: false, black_line: false, max_blue_ink: null}
+```
+
+- Tissue is judged in the filter step, with the masks the extract step will use, so a sample of N tiles comes from
+  tiles that have enough tissue. Blood counts as tissue. `<slide>.tiles.csv` has the share as `tissue`.
+- `pen_mask.black_lines` finds fibres by colour, not only darkness: they are neutral grey, dense nuclei are purple.
+  Thresholds were set on LNM_A0081 and checked on five other slides.
+- The stain estimate leaves out masked fibres too.
+- Coloured washes, folds and flat fluid have no mask yet, so such a tile stays unless it is also blurred. The
+  colour rules below can still be turned on to drop them.
+
 ## Tile-quality rules
 
 Artefact tiles (smears, flat fluid, washes, fibres, heavy ink) are removed by a few named thresholds on the
 raw tile, so every removal has one reason and one number. Defaults come from reviewing the top-attributed tiles
-of the 219-patient LNM set; none removed a tile it should keep in the sample checked. A complete example is
-`docs/tile-quality-config.yaml`.
+of the 219-patient LNM set; none removed a tile it should keep in the sample checked. On LNM_A0081 `black ink` and
+`black line` do drop good tissue with a fibre across it, which `pen_mask.black_lines` masks instead.
 
 ```yaml
 filters:

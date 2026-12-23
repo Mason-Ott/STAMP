@@ -568,11 +568,16 @@ def _filters_identity(filters: dict[str, Any] | None) -> dict[str, Any] | None:
         and filters.get("pen_mask") is None
         and filters.get("tile_quality") is None
         and filters.get("max_white") is None
+        and filters.get("min_tissue_after_masking") is None
     ):
         return None
     identity = dict(filters)
-    if isinstance(identity.get("pen_mask"), dict) and not identity["pen_mask"].get("blue_teal"):
-        identity["pen_mask"] = {k: v for k, v in identity["pen_mask"].items() if k != "blue_teal"}
+    if isinstance(identity.get("pen_mask"), dict):
+        identity["pen_mask"] = {
+            k: v
+            for k, v in identity["pen_mask"].items()
+            if v or k not in ("blue_teal", "black_lines")
+        }
     # Masks are always white since tiling version 2, which tells older runs apart.
     identity.pop("mask_fill", None)
     for key, default in (
@@ -586,10 +591,15 @@ def _filters_identity(filters: dict[str, Any] | None) -> dict[str, Any] | None:
         ("min_he_fraction", None),
         ("tile_quality", None),
         ("max_white", None),
+        ("min_tissue_after_masking", None),
     ):
         if identity.get(key, default) == default:
             identity.pop(key, None)
-    if "mask_background" not in identity and "stain_tissue_only" not in identity:
+    if not identity.keys() & {
+        "mask_background",
+        "stain_tissue_only",
+        "min_tissue_after_masking",
+    }:
         identity.pop("mask_hole_px", None)
     return identity
 

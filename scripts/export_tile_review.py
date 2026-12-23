@@ -25,7 +25,7 @@ tiles.csv: col, row, x, y (top-left, full-resolution px), status, then for tiles
 image: ink, rbc, glass, white (shares of the tile; white is after masking), normalised (0/1),
 colour_change (mean absolute RGB change outside the masks), and the filters' measurements.
 status: `kept`, `background: bright`, `background: no texture`, `edge of slide`, the
-filter's reason (e.g. `blurred`), or `white after masking`.
+filter's reason (e.g. `too little tissue`, `blurred`), or `white after masking`.
 """
 
 import argparse
@@ -55,13 +55,13 @@ from stamp.preprocessing.pipeline.config import PipelineConfig
 from stamp.preprocessing.pipeline.plan import extraction_settings
 from stamp.preprocessing.slides.filters import background_mask, rbc_pixels
 from stamp.preprocessing.slides.geometry import raster_order, tiles_inside_slide
-from stamp.preprocessing.slides.pen_mask import black_ink, slide_pen_mask
+from stamp.preprocessing.slides.pen_mask import ink_mask, slide_pen_mask
 from stamp.preprocessing.slides.tile_cache import (
     MAX_SUPERTILE_SIZE_SLIDE_PX,
     TileReader,
     read_tile_positions,
 )
-from stamp.preprocessing.slides.tile_quality import blue_teal_ink, white_share
+from stamp.preprocessing.slides.tile_quality import white_share
 from stamp.preprocessing.slides.wsi import read_wsi_metadata
 from stamp.preprocessing.stain import find_reference
 from stamp.preprocessing.steps import extract, filtering, tile
@@ -91,15 +91,9 @@ def _render(position: tuple[float, float]) -> tuple[dict, bytes, bytes, np.ndarr
     rgb = np.asarray(raw)
 
     colour_ink = None
-    ink = np.zeros(rgb.shape[:2], bool)
-    if settings.pen_mask is not None:
-        if _job["slide_ink"] is not None:
-            colour_ink = _job["slide_ink"].for_tile(position, size)
-            ink |= colour_ink
-        if (black := black_ink(rgb, settings.pen_mask)) is not None:
-            ink |= black
-        if settings.pen_mask.blue_teal:
-            ink |= blue_teal_ink(rgb)
+    if _job["slide_ink"] is not None:
+        colour_ink = _job["slide_ink"].for_tile(position, size)
+    ink = ink_mask(rgb, settings.pen_mask, colour_ink)
     glass = background_mask(
         raw, settings.background_cutoff, settings.mask_hole_px, settings.mask_outer_only
     )
