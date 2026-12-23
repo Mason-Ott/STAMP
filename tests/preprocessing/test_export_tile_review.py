@@ -78,6 +78,6 @@ def test_config_from_another_machine(dataset, tmp_path) -> None:
         subprocess.run(command, check=True)
     manifest = json.loads((tmp_path / "S1" / "manifest.json").read_text())
     assert manifest["tag"] == "abc"
-    assert "compressed copy" in manifest["warnings"][0]  # the saved stain reference
+    assert manifest["warnings"] == []  # the saved stain reference is exact
     assert manifest["stain"]["method"] == "macenko"
     assert not list(tmp_path.glob(".S1.*"))
