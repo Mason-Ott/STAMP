@@ -39,6 +39,7 @@ from stamp.preprocessing.slides.pen_mask import (
     ink_mask,
     slide_pen_mask,
 )
+from stamp.preprocessing.slides.rules_size import enlarge, rules_copy, rules_px
 from stamp.preprocessing.slides.tile_quality import white_share
 from stamp.preprocessing.slides.tile_cache import TilePosition, TileReader
 from stamp.preprocessing.stain import (
@@ -192,29 +193,34 @@ def prepare_tile(
     ink: np.ndarray | None = None,
 ) -> tuple[Image.Image, bool]:
     """The tile as the model sees it, and whether it was normalised (False: it could
-    not be, and is raw). `ink`: the pixels of the slide's colour ink in this tile, if any.
-    See the module docstring for the order of the work."""
+    not be, and is raw). `ink`: the pixels of the slide's colour ink in this tile, if any,
+    at the size of `rules_copy`. See the module docstring for the order of the work."""
     tile = tile.convert("RGB")
+    small = rules_copy(tile)
     background = None
     stain_only = None
     if settings.mask_background:
         background = background_mask(
-            tile,
+            small,
             settings.background_cutoff,
             settings.mask_hole_px,
             settings.mask_outer_only,
         )
     elif settings.stain_tissue_only:
         stain_only = background_mask(
-            tile,
+            small,
             settings.background_cutoff,
             settings.mask_hole_px,
             settings.mask_outer_only,
         )
     if settings.pen_mask is not None:
-        found = ink_mask(np.asarray(tile), settings.pen_mask, ink)
+        found = ink_mask(np.asarray(small), settings.pen_mask, ink)
         if found.any():
             background = found if background is None else background | found
+    if background is not None:
+        background = enlarge(background, tile.size)
+    if stain_only is not None:
+        stain_only = enlarge(stain_only, tile.size)
     normalised = True
     if normaliser is not None:
         try:
@@ -320,7 +326,7 @@ class _TileImages(Dataset):
         self._normaliser = normaliser
         self._settings = settings
         self._pen_masks = pen_masks or {}
-        self._tile_size_px = tile_size_px
+        self._rules_px = rules_px(tile_size_px)
         self._reader = TileReader()
 
     def __len__(self) -> int:
@@ -332,7 +338,7 @@ class _TileImages(Dataset):
         ink = (
             None
             if slide_ink is None
-            else slide_ink.for_tile(position, self._tile_size_px)
+            else slide_ink.for_tile(position, self._rules_px)
         )
         tile, normalised = prepare_tile(
             self._reader.read(cache_file, position),
@@ -416,11 +422,15 @@ def _fit_slide_stain(
     def tiles():
         for index in chosen:
             position = (float(positions[index][0]), float(positions[index][1]))
-            tile = reader.read(cache_file, position).convert("RGB")
+            tile = rules_copy(reader.read(cache_file, position)).convert("RGB")
             unusable = background_mask(
                 tile, settings.background_cutoff, settings.mask_hole_px, False
             )
-            ink = None if slide_ink is None else slide_ink.for_tile(position, tile_size_px)
+            ink = (
+                None
+                if slide_ink is None
+                else slide_ink.for_tile(position, rules_px(tile_size_px))
+            )
             yield np.asarray(tile), unusable | ink_mask(np.asarray(tile), rule, ink)
 
     try:

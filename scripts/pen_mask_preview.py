@@ -39,6 +39,7 @@ from stamp.preprocessing.slides.pen_mask import (
     slide_mosaic,
     slide_pen_mask,
 )
+from stamp.preprocessing.slides.rules_size import enlarge, rules_copy, rules_px
 from stamp.preprocessing.slides.tile_cache import TileReader, read_tile_positions
 from stamp.preprocessing.config import PreprocessingConfig
 from stamp.preprocessing.steps import extract, tile
@@ -89,10 +90,12 @@ def preview(
     try:
         table, inks = [], []
         for position in positions:
-            rgb = np.asarray(reader.read(str(cache), position).convert("RGB"))
+            rgb = np.asarray(
+                rules_copy(reader.read(str(cache), position)).convert("RGB")
+            )
             ink = np.zeros(rgb.shape[:2], bool)
             if slide_ink is not None:
-                ink |= slide_ink.for_tile(position, size)
+                ink |= slide_ink.for_tile(position, rules_px(size))
             if (black := black_ink(rgb, rule)) is not None:
                 ink |= black
             glass = (
@@ -131,10 +134,12 @@ def preview(
             for row, i in enumerate(inky):
                 raw = reader.read(str(cache), positions[i]).convert("RGB")
                 colour_ink = (
-                    None if slide_ink is None else slide_ink.for_tile(positions[i], size)
+                    None
+                    if slide_ink is None
+                    else slide_ink.for_tile(positions[i], rules_px(size))
                 )
                 model, _ = extract.prepare_tile(raw, stain, settings, colour_ink)
-                shown = Image.fromarray(outline(np.asarray(raw), inks[i], COOL_COLOUR))
+                shown = Image.fromarray(outline(np.asarray(raw), enlarge(inks[i], raw.size), COOL_COLOUR))
                 for column, image in enumerate((raw, shown, model)):
                     box = (column * (size + 10), row * (size + 10))
                     sheet.paste(image, box)

@@ -147,6 +147,23 @@ filters:
 - Coloured washes, folds and flat fluid have no mask yet, so such a tile stays unless it is also blurred. The
   colour rules below can still be turned on to drop them.
 
+## Tile size
+
+`preprocessing.tile_size_px` is the size of the image the extractor gets. It should be what the extractor takes:
+
+| extractor | takes | `tile_size_px` |
+|---|---|---|
+| `conch1_5`, `conch` | 448 px | 448 (tiles of 224 px are enlarged, so half the detail is lost) |
+| `uni2`, `virchow2` | 224 px | 224 (larger tiles are shrunk again, so they give nothing) |
+
+`docs/tile-quality-448-config.yaml` is `docs/tile-quality-config.yaml` with 448 px tiles. The tissue in a tile
+(`tile_size_um`) stays the same.
+
+The rules (ink, glass, red blood cells, blur, texture, stain estimate) were tuned at 224 px. For larger tiles they look at
+a copy of 224 px, and what they mark is enlarged (`slides/rules_size.py`). So the same tiles are kept: on six slides 1346
+at 224 px and 1347 at 448 px. Tiles of up to 224 px, their caches and their runs are not affected. Larger tiles need a
+tile cache of their own, so every slide is tiled again once.
+
 ## Tile-quality rules
 
 Artefact tiles (smears, flat fluid, washes, fibres, heavy ink) are removed by a few named thresholds on the

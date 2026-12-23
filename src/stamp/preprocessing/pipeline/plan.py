@@ -59,6 +59,7 @@ from stamp.preprocessing.pipeline.config import (
     PipelineConfig,
     StepName,
 )
+from stamp.preprocessing.slides.rules_size import RULES_PX
 from stamp.preprocessing.steps import (
     aggregate,
     combine,
@@ -259,6 +260,8 @@ def _base_tag(pre: PreprocessingConfig, cfg: PipelineConfig) -> str:
         pre.canny_cutoff,
         cfg.drop_edge_tiles,
         pre.tiling_version,
+        # before `rules_size`, larger tiles were judged at their own size
+        *((RULES_PX,) if pre.tile_size_px > RULES_PX else ()),
     )
     return f"{pre.tile_size_um:g}um_{pre.tile_size_px}px_{digest}"
 
@@ -536,6 +539,8 @@ def _identity(config: dict[str, Any]) -> dict[str, Any]:
         "slide_feat_dir": pipeline["slide_feat_dir"],
         # only when it isn't the default, so runs recorded before it existed still match
         **({"precision": "half"} if pipeline.get("precision") == "half" else {}),
+        # larger tiles used to be judged at their own size
+        **({"rules_px": RULES_PX} if pre["tile_size_px"] > RULES_PX else {}),
         # imported features don't come from this pipeline's tiler
         "tiling_version": None
         if pipeline["slide_feat_dir"]

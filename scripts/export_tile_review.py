@@ -18,12 +18,18 @@ Per slide, in `<out-dir>/<slide file name without extension>/`:
   manifest.json  slide size, tile size, tiles per status, the settings used
   tiles.csv      one row per tile of the whole grid (columns below)
   final.zip      <col>_<row>.jpg: the tile as the model gets it (masked, normalised)
-  masks.zip      <col>_<row>.png: 8-bit, 1 = ink, 2 = red blood cells, 4 = glass (added up)
+  masks.zip      <col>_<row>.png: 8-bit, 1 = ink, 2 = red blood cells, 4 = glass (added up),
+                 at most 224 px, the size the rules look at (see slides/rules_size.py)
   overview.png   the final tiles as one small picture (white where there is none)
 
 tiles.csv: col, row, x, y (top-left, full-resolution px), status, then for tiles with an
 image: ink, rbc, glass, white (shares of the tile; white is after masking), normalised (0/1),
 colour_change (mean absolute RGB change outside the masks), and the filters' measurements.
+To try other thresholds in QuPath: tissue_<c> is the share of tissue left after masking if
+pixels of at least grey value c count as glass (the manifest's `cutoffs`), and otherwise is
+why the tile would be dropped if it had enough tissue: 0 = it would be kept, 1 = the first
+of the manifest's `otherwise`, and so on. The manifest's `recolour` is the 3 x 3 matrix that
+normalises the slide's optical densities, or null.
 status: `kept`, `background: bright`, `background: no texture`, `edge of slide`, the
 filter's reason (e.g. `too little tissue`, `blurred`), or `white after masking`.
 """
@@ -56,12 +62,17 @@ from stamp.preprocessing.pipeline.plan import extraction_settings
 from stamp.preprocessing.slides.filters import background_mask, rbc_pixels
 from stamp.preprocessing.slides.geometry import raster_order, tiles_inside_slide
 from stamp.preprocessing.slides.pen_mask import ink_mask, slide_pen_mask
+from stamp.preprocessing.slides.rules_size import enlarge, rules_copy, rules_px
 from stamp.preprocessing.slides.tile_cache import (
     MAX_SUPERTILE_SIZE_SLIDE_PX,
     TileReader,
     read_tile_positions,
 )
-from stamp.preprocessing.slides.tile_quality import white_share
+from stamp.preprocessing.slides.tile_quality import (
+    measure,
+    white_share,
+)
+from stamp.preprocessing.slides.tile_quality import reason as quality_reason
 from stamp.preprocessing.slides.wsi import read_wsi_metadata
 from stamp.preprocessing.stain import find_reference
 from stamp.preprocessing.steps import extract, filtering, tile
@@ -75,11 +86,29 @@ KEPT, BRIGHT, NO_TEXTURE, EDGE, WHITE = (
     "edge of slide",
     "white after masking",
 )
+CUTOFFS = range(180, 251, 5)
+"""Grey values from which a pixel is glass, to try in QuPath besides the config's."""
 OVERVIEW_PX = 32
 """Pixels per tile of overview.png."""
 
 _job: dict = {}
 """What the worker processes need for the current slide (inherited by forking)."""
+
+
+def _tissue_by_cutoff(raw: Image.Image, ink: np.ndarray) -> dict[str, float]:
+    """`tissue_after_masking` at every cutoff, finding the ink only once."""
+    settings = _job["settings"]
+    return {
+        f"tissue_{cutoff}": float(
+            (
+                ~ink
+                & ~background_mask(
+                    raw, cutoff, settings.mask_hole_px, settings.mask_outer_only
+                )
+            ).mean()
+        )
+        for cutoff in _job["cutoffs"]
+    }
 
 
 def _render(position: tuple[float, float]) -> tuple[dict, bytes, bytes, np.ndarray]:
@@ -88,21 +117,23 @@ def _render(position: tuple[float, float]) -> tuple[dict, bytes, bytes, np.ndarr
     if "reader" not in _job:
         _job["reader"] = TileReader()
     raw = _job["reader"].read(cache, position).convert("RGB")
-    rgb = np.asarray(raw)
+    # The rules see at most RULES_PX; only the final tile has the model's size
+    small = rules_copy(raw)
+    rgb = np.asarray(small)
 
     colour_ink = None
     if _job["slide_ink"] is not None:
-        colour_ink = _job["slide_ink"].for_tile(position, size)
+        colour_ink = _job["slide_ink"].for_tile(position, rules_px(size))
     ink = ink_mask(rgb, settings.pen_mask, colour_ink)
     glass = background_mask(
-        raw, settings.background_cutoff, settings.mask_hole_px, settings.mask_outer_only
+        small, settings.background_cutoff, settings.mask_hole_px, settings.mask_outer_only
     )
     rbc = rbc_pixels(rgb, settings.rbc_min_px) & ~ink
     final, normalised = extract.prepare_tile(raw, _job["stain"], settings, colour_ink)
 
     out = np.asarray(final)
     seen = ~ink & ~(glass if settings.mask_background else np.zeros_like(glass))
-    change = np.abs(out.astype(np.int16) - rgb)[seen]
+    change = np.abs(out.astype(np.int16) - np.asarray(raw))[enlarge(seen, raw.size)]
     mask = (ink * INK + rbc * RBC + glass * GLASS).astype(np.uint8)
     jpg, png = io.BytesIO(), io.BytesIO()
     final.save(jpg, "JPEG", quality=90)
@@ -115,8 +146,19 @@ def _render(position: tuple[float, float]) -> tuple[dict, bytes, bytes, np.ndarr
         "normalised": int(normalised and _job["stain"] is not None),
         "colour_change": change.mean() if change.size else 0.0,
     }
-    small = np.asarray(final.resize((OVERVIEW_PX, OVERVIEW_PX), Image.BOX))
-    return row, jpg.getvalue(), png.getvalue(), small
+    row |= _tissue_by_cutoff(small, ink)
+    reason = None
+    if _job["quality"] is not None:
+        reason = quality_reason(measure(small), _job["quality"])
+    if (
+        reason is None
+        and settings.max_white is not None
+        and row["white"] >= settings.max_white
+    ):
+        reason = WHITE
+    row["otherwise"] = reason
+    thumbnail = np.asarray(final.resize((OVERVIEW_PX, OVERVIEW_PX), Image.BOX))
+    return row, jpg.getvalue(), png.getvalue(), thumbnail
 
 
 def export(
@@ -207,6 +249,8 @@ def export(
     todo = [(float(x), float(y)) for x, y in positions]
     images: dict[tuple[int, int], tuple] = {}
     size = int(pre.tile_size_px)
+    cutoffs = sorted({*CUTOFFS, settings.background_cutoff})
+    recolour = None
     if todo:
         print("Finding ink and stains", flush=True)
         locations = [(str(cache), todo[0])]
@@ -218,6 +262,8 @@ def export(
         stain = extract._slide_stains(
             locations, settings, {str(cache): slide_ink}, size
         ).get(str(cache), extract._normaliser(settings))
+        if hasattr(stain, "_recolour") and np.isfinite(stain._recolour).all():
+            recolour = stain._recolour.tolist()
         _job.clear()
         _job.update(
             settings=settings,
@@ -225,6 +271,8 @@ def export(
             size=size,
             slide_ink=slide_ink,
             stain=stain,
+            cutoffs=cutoffs,
+            quality=cfg.filters.tile_quality,
         )
         with ProcessPoolExecutor(
             workers, mp_context=multiprocessing.get_context("fork")
@@ -238,6 +286,11 @@ def export(
         for key, (row, *_) in images.items():
             if status[key] == KEPT and row["white"] >= settings.max_white:
                 status[key] = WHITE
+
+    otherwise = sorted({row["otherwise"] for row, *_ in images.values()} - {None})
+    for row, *_ in images.values():
+        reason = row["otherwise"]
+        row["otherwise"] = 0 if reason is None else otherwise.index(reason) + 1
 
     # Written next to the final place and then moved, so a review is never half finished
     # and a viewer that has the old one open is not disturbed.
@@ -295,6 +348,9 @@ def export(
                 "columns": n_cols,
                 "rows": n_rows,
                 "counts": counts,
+                "cutoffs": cutoffs,
+                "otherwise": otherwise,
+                "recolour": recolour,
                 "filters": cfg.filters.model_dump(mode="json"),
                 "stain": cfg.stain.model_dump(mode="json"),
             },

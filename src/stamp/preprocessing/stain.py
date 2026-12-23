@@ -334,12 +334,14 @@ class SlideMacenko:
         self, tile: Image.Image, valid: np.ndarray | None = None
     ) -> Image.Image:
         from stamp.preprocessing.slides.filters import rbc_pixels
+        from stamp.preprocessing.slides.rules_size import enlarge, rules_copy
 
         rgb = np.asarray(tile.convert("RGB"))
         mask = np.ones(rgb.shape[:2], bool) if valid is None else valid.copy()
         blood = np.zeros_like(mask)
         if self.rbc in ("raw", "normalise"):
-            blood = rbc_pixels(rgb, self.rbc_min_px) & mask
+            small = rules_copy(tile)
+            blood = enlarge(rbc_pixels(small, self.rbc_min_px), tile.size) & mask
             mask &= ~blood
         if mask.sum() == 0 and not blood.any():
             raise StainFailure("no pixels to normalise")

@@ -14,10 +14,12 @@ from stamp.preprocessing.data.bags import Bag, SlideInfo, write_bag
 from stamp.preprocessing.data.clinical import Slide
 from stamp.preprocessing.slides.geometry import select_slide_tiles
 from stamp.preprocessing.slides.overview import save_tile_overview
+from stamp.preprocessing.slides.rules_size import RULES_PX
 from stamp.preprocessing.slides.tile_cache import (
     MAX_SUPERTILE_SIZE_SLIDE_PX,
     cache_file_for,
     read_tile_positions,
+    write_large_tiles,
 )
 from stamp.preprocessing.slides.wsi import read_wsi_metadata
 from stamp.preprocessing.tiling import tiles_with_cache
@@ -123,6 +125,19 @@ def ensure_tile_cache(slide_path: Path, settings: TilingSettings) -> Path:
         return cache_file
 
     ensure_dir(settings.cache_dir)
+    if settings.tile_size_px > RULES_PX:
+        write_large_tiles(
+            slide_path,
+            cache_file,
+            cache_tiles_ext=settings.cache_tiles_ext,
+            tile_size_um=settings.tile_size_um,
+            tile_size_px=settings.tile_size_px,
+            brightness_cutoff=settings.brightness_cutoff,
+            canny_cutoff=settings.canny_cutoff,
+            max_workers=settings.max_workers,
+            default_slide_mpp=settings.default_slide_mpp,
+        )
+        return cache_file
     tiles = tiles_with_cache(
         slide_path,
         cache_dir=settings.cache_dir,

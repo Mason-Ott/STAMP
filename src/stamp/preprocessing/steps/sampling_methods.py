@@ -24,6 +24,7 @@ from sklearn.cluster import KMeans, MiniBatchKMeans
 
 from stamp.preprocessing.data.bags import Bag
 from stamp.preprocessing.pipeline.config import SamplingConfig
+from stamp.preprocessing.slides.rules_size import rules_copy
 from stamp.preprocessing.slides.tile_cache import TileReader
 
 Rows = npt.NDArray[np.int64]
@@ -283,7 +284,7 @@ def read_tiles[T](bag: Bag, rows: Rows, measure: Callable[[Image.Image], T]) -> 
         reader = TileReader()
         try:
             for position in missing:
-                done[position] = measure(reader.read(slide.cache_file, position))
+                done[position] = measure(rules_copy(reader.read(slide.cache_file, position)))
         finally:
             reader.close()
     return [done[position] for position in positions]  # type: ignore[misc]

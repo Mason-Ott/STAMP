@@ -10,6 +10,7 @@ from zipfile import ZipFile
 
 import numpy as np
 import openslide
+import pytest
 import yaml
 from PIL import Image
 
@@ -69,9 +70,10 @@ def test_export(dataset, make_configs, tmp_path) -> None:
     assert abs(np.asarray(final, float) - raw).mean() < 15
 
 
-def test_config_from_another_machine(dataset, tmp_path) -> None:
-    """The config in docs/ has the lab's paths. It must still work for one slide."""
-    config = SCRIPT.parents[1] / "docs" / "tile-quality-config.yaml"
+@pytest.mark.parametrize("name", ["", "-448"])
+def test_config_from_another_machine(dataset, tmp_path, name) -> None:
+    """The configs in docs/ have the lab's paths. They must still work for one slide."""
+    config = SCRIPT.parents[1] / "docs" / f"tile-quality{name}-config.yaml"
     command = [sys.executable, SCRIPT, "--config", config, "--workers", "2"]
     command += ["--out-dir", tmp_path, "--tag", "abc", dataset.wsi_dir / "S1.tiff"]
     for _ in range(2):  # the second run replaces the first
@@ -81,3 +83,68 @@ def test_config_from_another_machine(dataset, tmp_path) -> None:
     assert manifest["warnings"] == []  # the saved stain reference is exact
     assert manifest["stain"]["method"] == "macenko"
     assert not list(tmp_path.glob(".S1.*"))
+
+
+def test_large_tiles(dataset, make_configs, tmp_path) -> None:
+    """The final tile has the model's size, the masks the size the rules look at."""
+    pre, cfg = make_configs()
+    pre = pre.model_copy(update={"tile_size_px": 448, "cache_dir": tmp_path / "cache"})
+    config = tmp_path / "config.yaml"
+    config.write_text(
+        yaml.safe_dump(
+            {
+                "preprocessing": pre.model_dump(mode="json"),
+                "pipeline": cfg.model_dump(mode="json"),
+            }
+        )
+    )
+    command = [sys.executable, SCRIPT, "--config", config, "--workers", "2"]
+    subprocess.run([*command, "--out-dir", tmp_path / "review", "S3"], check=True)
+    for name, size in (("final.zip", 448), ("masks.zip", 224)):
+        with ZipFile(tmp_path / "review" / "S3" / name) as file:
+            assert file.namelist()
+            for tile in file.namelist():
+                assert Image.open(io.BytesIO(file.read(tile))).size == (size, size)
+
+
+def test_other_thresholds(dataset, make_configs, tmp_path) -> None:
+    """Trying a threshold in QuPath gives what an export with that threshold gives."""
+
+    def export(name: str, **filters) -> tuple[dict, dict]:
+        pre, cfg = make_configs(filters=filters)
+        config = tmp_path / f"{name}.yaml"
+        config.write_text(
+            yaml.safe_dump(
+                {
+                    "preprocessing": pre.model_dump(mode="json"),
+                    "pipeline": cfg.model_dump(mode="json"),
+                }
+            )
+        )
+        command = [sys.executable, SCRIPT, "--config", config, "--workers", "2"]
+        subprocess.run([*command, "--out-dir", tmp_path / name, "S3"], check=True)
+        folder = tmp_path / name / "S3"
+        rows = csv.DictReader((folder / "tiles.csv").open())
+        return json.loads((folder / "manifest.json").read_text()), {
+            (r["col"], r["row"]): r for r in rows if r["normalised"]
+        }
+
+    quality = {"min_texture": 8.0}
+    manifest, tiles = export("a", min_tissue_after_masking=0.99, tile_quality=quality)
+    assert tiles
+    assert 220 in manifest["cutoffs"]
+    for cutoff, least in ((220, 0.05), (200, 0.6), (180, 0.3)):
+        _, expected = export(
+            f"b{cutoff}",
+            min_tissue_after_masking=least,
+            background_cutoff=cutoff,
+            tile_quality=quality,
+        )
+        for key, tile in tiles.items():
+            if float(tile[f"tissue_{cutoff}"]) < least:
+                status = "too little tissue"
+            elif int(float(tile["otherwise"])):
+                status = manifest["otherwise"][int(float(tile["otherwise"])) - 1]
+            else:
+                status = "kept"
+            assert status == expected[key]["status"]
