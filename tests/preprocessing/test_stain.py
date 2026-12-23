@@ -261,3 +261,28 @@ def test_the_reference_fit_ignores_its_glass_too(tmp_path: Path):
     # equal to fitting on the tissue half alone
     tissue = Image.fromarray(np.asarray(reference)[:, 32:])
     assert np.array_equal(np.asarray(masked), np.asarray(Macenko(tissue)(tile)))
+
+
+def test_saved_reference_replaces_the_image(tmp_path, monkeypatch) -> None:
+    """The saved numbers give the same tiles as the image, but not if approximate."""
+    from stamp.preprocessing import stain
+
+    rng = np.random.default_rng(0)
+    amounts = rng.uniform(0, 2, (2, 64 * 64))
+    vectors = np.array([[0.56, 0.22], [0.72, 0.88], [0.41, 0.42]])
+    pixels = 240 * np.exp(-(vectors @ amounts)).T.reshape(64, 64, 3)
+    image = Image.fromarray(pixels.clip(0, 255).astype(np.uint8))
+    tile = Image.fromarray((pixels * [0.9, 1.0, 0.8]).clip(0, 255).astype(np.uint8))
+    monkeypatch.setattr(stain, "SAVED_REFERENCES", tmp_path)
+    missing = tmp_path / "elsewhere" / "ref.png"
+    fitted = stain.Macenko(image)
+
+    fitted.save(tmp_path / "ref.json", source="ref.png", exact=False)
+    assert stain.find_reference(missing) == missing
+    assert stain.find_reference(missing, allow_approximate=True).suffix == ".json"
+
+    fitted.save(tmp_path / "ref.json", source="ref.png", exact=True)
+    loaded = load_normaliser("macenko", missing)
+    np.testing.assert_array_equal(np.asarray(loaded(tile)), np.asarray(fitted(tile)))
+    with pytest.raises(ValueError, match="use the image"):
+        load_normaliser("macenko", missing, (220, 200))

@@ -18,7 +18,7 @@ from stamp.encoding.config import EncoderName
 from stamp.preprocessing.slides.filters import PenGrowRule, PenRule
 from stamp.preprocessing.slides.pen_mask import PenMaskRule
 from stamp.preprocessing.slides.tile_quality import TileQualityRule
-from stamp.preprocessing.stain import StainMethod
+from stamp.preprocessing.stain import StainMethod, find_reference
 
 
 class Order(StrEnum):
@@ -364,8 +364,16 @@ class StainConfig(BaseModel):
     def _check(self) -> "StainConfig":
         if self.enabled and self.reference is None:
             raise ValueError("stain.reference is needed for stain normalisation")
-        if self.reference is not None and not self.reference.is_file():
-            raise ValueError(f"stain.reference {self.reference} is not a file")
+        if self.reference is not None:
+            found = find_reference(self.reference)
+            if not found.is_file():
+                raise ValueError(f"stain.reference {self.reference} is not a file")
+            if (
+                self.rbc == "normalise"
+                and self.rbc_reference is None
+                and found.suffix == ".json"
+            ):
+                raise ValueError("stain.rbc: normalise needs an rbc_reference image")
         if self.scope == "slide" and self.method != "macenko":
             raise ValueError("stain.scope: slide needs stain.method: macenko")
         if self.scope == "tile" and self.rbc != "include":

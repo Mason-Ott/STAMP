@@ -63,6 +63,7 @@ from stamp.preprocessing.slides.tile_cache import (
 )
 from stamp.preprocessing.slides.tile_quality import blue_teal_ink, white_share
 from stamp.preprocessing.slides.wsi import read_wsi_metadata
+from stamp.preprocessing.stain import find_reference
 from stamp.preprocessing.steps import extract, filtering, tile
 
 FORMAT_VERSION = 1
@@ -329,7 +330,15 @@ def load_config(
     if stain_reference is not None and stain.get("reference"):
         stain["reference"] = stain_reference
     reference = stain.get("reference")
-    if reference and not Path(reference).is_file():
+    if reference:
+        found = find_reference(Path(reference), allow_approximate=True)
+        if found.suffix == ".json" and not json.loads(found.read_text())["exact"]:
+            warnings.append(
+                "Colours are close to, not exactly, those of a real run: the saved stain "
+                "reference comes from a compressed copy of the image."
+            )
+        reference = stain["reference"] = found
+    if reference and not reference.is_file():
         warnings.append(
             f"Not stain normalised: the stain reference {reference} is not on this computer."
         )

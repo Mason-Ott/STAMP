@@ -13,6 +13,7 @@ to estimate the stain colours) it raises `StainFailure`, and the caller uses the
 raw tile and counts it.
 """
 
+import json
 from functools import lru_cache
 from pathlib import Path
 from collections.abc import Callable
@@ -31,6 +32,24 @@ A tile with fewer than this share of such pixels is left alone."""
 
 _TRANSMITTED_LIGHT = 240
 _OD_THRESHOLD = 0.15  # torchstain's defaults (Io, beta)
+
+
+SAVED_REFERENCES = Path(__file__).parent / "stain_references"
+"""What Macenko takes from a reference image, as small JSON files made by
+`scripts/save_stain_reference.py`, so a computer doesn't need the image itself."""
+
+
+def find_reference(path: Path, *, allow_approximate: bool = False) -> Path:
+    """The reference image at `path`, or if it isn't on this computer, the saved numbers
+    of the image with that name. Numbers marked as not exact (taken from a compressed
+    copy of the image) are only good for looking at, so they need `allow_approximate`.
+    Returns `path` itself if there is neither."""
+    saved = SAVED_REFERENCES / f"{path.stem}.json"
+    if path.is_file() or not saved.is_file():
+        return path
+    if not allow_approximate and not json.loads(saved.read_text())["exact"]:
+        return path
+    return saved
 
 
 class StainFailure(Exception):
@@ -64,6 +83,30 @@ class Macenko:
         if _stained_fraction(reference) < MIN_STAINED_FRACTION:
             raise ValueError("the stain reference image has almost no stained pixels")
         self._normalizer.fit(reference_tensor, Io=_TRANSMITTED_LIGHT)
+
+    def save(self, path: Path, *, source: str, exact: bool) -> None:
+        """Write what the fit took from the reference image: no pixels, 8 numbers."""
+        values = {
+            "method": "macenko",
+            "source": source,
+            "exact": exact,
+            "stain_vectors": self._normalizer.HERef.tolist(),
+            "max_concentration": self._normalizer.maxCRef.tolist(),
+        }
+        path.write_text(json.dumps(values, indent=1) + "\n")
+
+    @classmethod
+    def load(cls, path: Path) -> "Macenko":
+        """The normaliser `save` wrote."""
+        import torch
+        from torchstain.torch.normalizers import TorchMacenkoNormalizer
+
+        values = json.loads(path.read_text())
+        normaliser = cls.__new__(cls)
+        normaliser._normalizer = TorchMacenkoNormalizer()
+        normaliser._normalizer.HERef = torch.tensor(values["stain_vectors"])
+        normaliser._normalizer.maxCRef = torch.tensor(values["max_concentration"])
+        return normaliser
 
     def __call__(
         self, tile: Image.Image, valid: np.ndarray | None = None
@@ -132,6 +175,14 @@ def load_normaliser(
     left out of the fit too, like the masked pixels of every tile later."""
     if method not in ("macenko", "reinhard"):
         raise ValueError(f"no stain normaliser for method {method!r}")
+    reference = find_reference(reference)
+    if reference.suffix == ".json":
+        if method != "macenko" or background is not None:
+            raise ValueError(
+                f"{reference.name} only has the numbers for macenko fitted on the whole "
+                "reference (no mask_background or stain_tissue_only): use the image"
+            )
+        return Macenko.load(reference)
     image = Image.open(reference).convert("RGB")
     valid = None if background is None else ~background_mask(image, *background)
     return (Macenko if method == "macenko" else Reinhard)(image, valid)
