@@ -15,17 +15,29 @@ SCRIPT = Path(__file__).parents[2] / "scripts" / "score_tile_rules.py"
 SIZE = {"width": 1000, "height": 100, "tile_px": 10}
 
 
-def _write(root: Path, statuses: list[str], sample: list, tiles: list) -> None:
+def _write(
+    root: Path, statuses: list[str], sample: list, tissue: dict[int, int]
+) -> None:
+    """A slide with one row of tiles, and corrected marks that leave some rows of tissue
+    (out of 10) in a few of them."""
     review, folder = root / "S", root / "corrections" / "S"
     review.mkdir()
     folder.mkdir(parents=True)
-    (review / "manifest.json").write_text(json.dumps({**SIZE, "filters": {}}))
+    filters = {"min_tissue_after_masking": 0.3}
+    (review / "manifest.json").write_text(json.dumps({**SIZE, "filters": filters}))
     with (review / "tiles.csv").open("w") as file:
         file.write("col,row,x,y,status,black\n")
         for col, status in enumerate(statuses):
             file.write(f"{col},0,{col * 10},0,{status},0.1\n")
-    with ZipFile(review / "masks.zip", "w"):
-        pass
+    empty = root / "empty.png"
+    Image.fromarray(np.zeros((10, 10), np.uint8)).save(empty)
+    with ZipFile(review / "masks.zip", "w") as file:
+        for col in range(len(statuses)):
+            file.write(empty, f"{col}_0.png")
+    for col, rows in tissue.items():
+        marks = np.ones((10, 10), np.uint8)
+        marks[:rows] = 0
+        Image.fromarray(marks).save(folder / f"{col}_0.png")
     (folder / "corrections.json").write_text(
         json.dumps(
             {
@@ -36,9 +48,7 @@ def _write(root: Path, statuses: list[str], sample: list, tiles: list) -> None:
                     {"col": c, "row": 0, "stratum": s, "stratum_size": n}
                     for c, s, n in sample
                 ],
-                "tiles": [
-                    {"col": c, "row": 0, "verdict": v, "reason": r} for c, v, r in tiles
-                ],
+                "tiles": [],
             }
         )
     )
@@ -50,46 +60,67 @@ def _run(root: Path) -> str:
 
 
 def test_weights(tmp_path) -> None:
-    # 80 kept tiles, of which 2 sampled; 10 blurred, of which 2 sampled
-    statuses = ["kept"] * 80 + ["blurred"] * 10
+    # 80 kept tiles, of which 2 sampled; 10 with too little tissue, of which 2 sampled
+    low = "too little tissue"
     _write(
         tmp_path,
-        statuses,
-        [(0, "kept", 80), (1, "kept", 80), (80, "blurred", 10), (81, "blurred", 10)],
-        [
-            (0, "keep", None),
-            (1, "keep", None),
-            (80, "keep", None),  # wrong: stands for 5 tiles
-            (81, "drop", "blurred"),
-            (5, "drop", "blurred"),  # found while browsing: must not change any rate
-        ],
+        ["kept"] * 80 + [low] * 10 + ["blurred"],
+        [(0, "kept", 80), (1, "kept", 80), (80, low, 10), (81, low, 10)],
+        {
+            0: 10,
+            1: 3,  # exactly the limit is enough
+            80: 5,  # wrong: stands for 5 tiles
+            81: 2,
+            5: 1,  # found while browsing: must not change any rate
+            90: 10,  # blurred stays dropped
+        },
     )
     text = _run(tmp_path)
+    assert "4 tiles checked on 1 slides, 0 still to do" in text
     # 5 good tiles lost out of 80 + 5
-    assert f"Good tiles the rules drop: {100 * 5 / 85:.1f}%" in text
-    assert "Bad tiles among those kept: 0.0%" in text
-    assert "kept, should be drop (blurred)" in text
-    rows = list(csv.DictReader((tmp_path / "scores" / "labels.csv").open()))
-    assert [float(r["weight"]) for r in rows] == [40, 40, 5, 5, 0]
+    assert f"enough tissue that the rules drop: {100 * 5 / 85:.1f}%" in text
+    assert "too little tissue among those kept: 0.0%" in text
+    assert "1  kept, should be too little tissue" in text
+    assert "1  too little tissue, should be kept" in text
+    assert "1  not judged" in text
+    with (tmp_path / "scores" / "labels.csv").open() as file:
+        rows = {int(r["col"]): r for r in csv.DictReader(file)}
+    weights = {col: float(r["weight"]) for col, r in rows.items()}
+    assert weights == {0: 40, 1: 40, 80: 5, 81: 5, 5: 0, 90: 0}
+    assert rows[90]["should_be"] == ""
     assert rows[0]["black"] == "0.1"
 
 
-def test_unsure_and_unanswered(tmp_path) -> None:
-    """The answered tiles stand for the unsure and unanswered ones too."""
+def test_unchecked(tmp_path) -> None:
+    """The checked tiles stand for the others too, and blurred ones aren't waited for."""
     _write(
         tmp_path,
-        ["kept"] * 90,
-        [(c, "kept", 90) for c in range(4)],
-        [(0, "keep", None), (1, "unsure", None), (2, "drop", "ink")],
+        ["kept"] * 90 + ["blurred"],
+        [*((c, "kept", 90) for c in range(3)), (90, "blurred", 1)],
+        {0: 10, 2: 0},
     )
     text = _run(tmp_path)
-    assert "2 tiles answered on 1 slides, 1 still to do" in text
-    assert "Bad tiles among those kept: 50.0%" in text
-    assert "1  marked unsure" in text
+    assert "2 tiles checked on 1 slides, 1 still to do" in text
+    assert "too little tissue among those kept: 50.0%" in text
+
+
+def test_old_answers_and_no_limit(tmp_path) -> None:
+    _write(tmp_path, ["kept"] * 2, [(0, "kept", 2)], {0: 0})
+    file = tmp_path / "corrections" / "S" / "corrections.json"
+    content = json.loads(file.read_text())
+    content["tiles"] = [{"col": 1, "row": 0, "verdict": "drop"}]
+    file.write_text(json.dumps(content))
+    manifest = tmp_path / "S" / "manifest.json"
+    manifest.write_text(json.dumps({**SIZE, "filters": {}}))
+    text = _run(tmp_path)
+    assert "1 old keep/drop answers without marks are not used" in text
+    assert "no min_tissue_after_masking" in text
+    assert "0 tiles checked" in text
+    assert "MARKS: 1 tiles" in text
 
 
 def test_marks(tmp_path) -> None:
-    _write(tmp_path, ["kept"], [], [(0, "keep", None)])
+    _write(tmp_path, ["kept"], [], {})
     found, truth = np.zeros((10, 10), np.uint8), np.zeros((10, 10), np.uint8)
     found[:4] = 1  # ink in rows 0-3
     found[9] = 2  # blood in row 9
@@ -113,7 +144,7 @@ def test_marks(tmp_path) -> None:
 
 @pytest.mark.parametrize("change", [{"tile_px": 20}, {"width": 5}])
 def test_other_grid_is_skipped(tmp_path, change) -> None:
-    _write(tmp_path, ["kept"], [], [(0, "drop", None)])
+    _write(tmp_path, ["kept"], [], {0: 0})
     manifest = tmp_path / "S" / "manifest.json"
     manifest.write_text(json.dumps({**SIZE, "filters": {}, **change}))
     assert "skipped, its review has another size or tile grid" in _run(tmp_path)
