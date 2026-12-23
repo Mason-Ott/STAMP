@@ -4,8 +4,8 @@
 
 Uses the `preprocessing`, `pipeline.filters` and `pipeline.stain` settings of the
 config (a run's own `config.yaml` works), and the same code as the extract step.
-Slides are tiled into the config's tile cache if they aren't yet. No GPU or feature
-extractor is needed.
+Slides are tiled into the config's tile cache if they aren't yet (unless
+--cached-only). No GPU or feature extractor is needed.
 
 Writes, per slide:
   <slide>_overview.png  the slide, with the colour ink found outlined: green for
@@ -49,7 +49,11 @@ from stamp.preprocessing.slides.pen_mask import (
 )
 from stamp.preprocessing.slides.tile_quality import blue_teal_ink
 from stamp.preprocessing.slides.rules_size import enlarge, rules_copy, rules_px
-from stamp.preprocessing.slides.tile_cache import TileReader, read_tile_positions
+from stamp.preprocessing.slides.tile_cache import (
+    TileReader,
+    cache_file_for,
+    read_tile_positions,
+)
 from stamp.preprocessing.config import PreprocessingConfig
 from stamp.preprocessing.steps import extract, tile
 
@@ -63,6 +67,19 @@ def outline(rgb: np.ndarray, mask: np.ndarray, colour, width: int = 2) -> np.nda
     out = rgb.copy()
     out[mask & ~ndimage.binary_erosion(mask, iterations=width)] = colour
     return out
+
+
+def _cache_path(slide_path: Path, pre: PreprocessingConfig) -> Path:
+    """The tile cache `tile.ensure_tile_cache` uses for this slide and config."""
+    return cache_file_for(
+        slide_path,
+        cache_dir=pre.cache_dir or pre.output_dir / "tile_cache",
+        cache_tiles_ext=pre.cache_tiles_ext,
+        tile_size_um=pre.tile_size_um,
+        tile_size_px=pre.tile_size_px,
+        brightness_cutoff=pre.brightness_cutoff,
+        canny_cutoff=pre.canny_cutoff,
+    )
 
 
 def preview(
@@ -213,6 +230,11 @@ def main() -> None:
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--out-dir", type=Path, required=True)
     parser.add_argument("--rows", type=int, default=20, help="tiles per slide to show")
+    parser.add_argument(
+        "--cached-only",
+        action="store_true",
+        help="skip slides without a tile cache for the config, instead of tiling them",
+    )
     args = parser.parse_args()
 
     config = yaml.safe_load(args.config.read_text())
@@ -229,6 +251,9 @@ def main() -> None:
                 print(f"{slide}: not found in {pre.wsi_dir}")
                 continue
             path = found[0]
+        if args.cached_only and not _cache_path(path, pre).exists():
+            print(f"{path.stem}: skipped, no tile cache")
+            continue
         preview(path, pre, cfg, args.out_dir, args.rows)
 
 
