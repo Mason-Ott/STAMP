@@ -147,6 +147,23 @@ filters:
 - Coloured washes, folds and flat fluid have no mask yet, so such a tile stays unless it is also blurred. The
   colour rules below can still be turned on to drop them.
 
+## A model instead of the ink rules (experiment)
+
+`scripts/train_ink_model.py` trains a small model to mark ink, folds and debris from the corrections made in QuPath's
+Tile review tab, and compares it with the rules on patients and on hospitals it hasn't seen:
+
+```bash
+python scripts/train_ink_model.py --config docs/tile-quality-config.yaml
+```
+
+The report, a picture of the worst mistakes and the model go to `~/tile-reviews/ink_model/`. No step uses the model yet.
+What to correct for it:
+
+- It only finds what it has seen: correct every pen colour, and fibres and folds, on at least 3 patients each, better
+  from different hospitals.
+- Also check tiles where nothing should be marked: blood, dark tissue, and tiles where the rules are wrong (erase that).
+- Look at the whole tile. A stroke left unmarked teaches the model that ink is tissue.
+
 ## Tile size
 
 `preprocessing.tile_size_px` is the size of the image the extractor gets. It should be what the extractor takes:
