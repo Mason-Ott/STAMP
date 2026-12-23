@@ -67,3 +67,16 @@ def test_export(dataset, make_configs, tmp_path) -> None:
     raw = slide.read_region((3 * 128, 2 * 128), 0, (128, 128)).convert("RGB")
     raw = np.asarray(raw.resize(final.size, Image.BOX), float)
     assert abs(np.asarray(final, float) - raw).mean() < 15
+
+
+def test_config_from_another_machine(dataset, tmp_path) -> None:
+    """The config in docs/ has the lab's paths. It must still work for one slide."""
+    config = SCRIPT.parents[1] / "docs" / "tile-quality-config.yaml"
+    command = [sys.executable, SCRIPT, "--config", config, "--workers", "2"]
+    command += ["--out-dir", tmp_path, "--tag", "abc", dataset.wsi_dir / "S1.tiff"]
+    for _ in range(2):  # the second run replaces the first
+        subprocess.run(command, check=True)
+    manifest = json.loads((tmp_path / "S1" / "manifest.json").read_text())
+    assert manifest["tag"] == "abc"
+    assert "stain reference" in manifest["warnings"][0]
+    assert not list(tmp_path.glob(".S1.*"))

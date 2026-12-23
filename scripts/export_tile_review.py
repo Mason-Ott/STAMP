@@ -3,9 +3,16 @@
     python scripts/export_tile_review.py --config cfg.yaml --out-dir review/ LNM_A0114 LNM_C0035
     python scripts/export_tile_review.py --config cfg.yaml --out-dir review/ --all
 
+QuPath runs this by itself for a slide without a review, so running it by hand is only
+needed to prepare many slides at once.
+
 Uses the config's tiling, `filters` and `stain` settings and the pipeline's own code for
 each decision, so it shows what a run with that config does (before sampling). No GPU or
 feature extractor is needed, and nothing in the run folders is touched.
+
+A config from another machine works too: without its cache folder, tiles are cached in
+`<out-dir>/.tile_cache`. Without its stain reference (see --stain-reference) the tiles are
+not normalised, and the manifest says so under `warnings`.
 
 Per slide, in `<out-dir>/<slide file name without extension>/`:
   manifest.json  slide size, tile size, tiles per status, the settings used
@@ -27,6 +34,8 @@ import io
 import json
 import math
 import multiprocessing
+import os
+import shutil
 import time
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
@@ -121,10 +130,14 @@ def export(
     cfg: PipelineConfig,
     out_dir: Path,
     workers: int,
+    *,
+    tag: str = "",
+    warnings: list[str] | None = None,
 ) -> None:
     started = time.perf_counter()
     settings = extraction_settings(pre, cfg)
     wsi = read_wsi_metadata(slide_path, default_mpp=pre.default_slide_mpp)
+    print("Finding tiles", flush=True)
     cache = tile.ensure_tile_cache(
         slide_path,
         tile.TilingSettings.from_config(
@@ -200,6 +213,7 @@ def export(
     images: dict[tuple[int, int], tuple] = {}
     size = int(pre.tile_size_px)
     if todo:
+        print("Finding ink and stains", flush=True)
         locations = [(str(cache), todo[0])]
         slide_ink = (
             slide_pen_mask(cache, pre.tile_size_um, settings.pen_mask)
@@ -222,13 +236,17 @@ def export(
         ) as pool:
             for position, result in zip(todo, pool.map(_render, todo, chunksize=8)):
                 images[cell(position)] = result
+                if len(images) % 50 == 0:
+                    print(f"Processed {len(images)} of {len(todo)} tiles", flush=True)
 
     if settings.max_white is not None:
         for key, (row, *_) in images.items():
             if status[key] == KEPT and row["white"] >= settings.max_white:
                 status[key] = WHITE
 
-    folder = out_dir / slide_path.stem
+    # Written next to the final place and then moved, so a review is never half finished
+    # and a viewer that has the old one open is not disturbed.
+    folder = out_dir / f".{slide_path.stem}.{os.getpid()}"
     ensure_dir(folder)
     overview = np.full((n_rows * OVERVIEW_PX, n_cols * OVERVIEW_PX, 3), 255, np.uint8)
     with (
@@ -266,12 +284,13 @@ def export(
     counts = {s: 0 for s in dict.fromkeys(status.values())}
     for value in status.values():
         counts[value] += 1
-    # Last: a folder with a manifest is complete.
     (folder / "manifest.json").write_text(
         json.dumps(
             {
                 "format": FORMAT_VERSION,
                 "slide": slide_path.name,
+                "tag": tag,
+                "warnings": warnings or [],
                 "width": wsi.width_px,
                 "height": wsi.height_px,
                 "mpp": wsi.mpp,
@@ -286,8 +305,36 @@ def export(
             indent=1,
         )
     )
+    final = out_dir / slide_path.stem
+    if final.exists():
+        if not (final / "manifest.json").exists():
+            shutil.rmtree(folder)
+            raise FileExistsError(f"{final} exists and is not a tile review")
+        shutil.rmtree(final)
+    folder.rename(final)
     shown = ", ".join(f"{n} {s}" for s, n in counts.items() if s != BRIGHT)
     print(f"{slide_path.stem}: {shown} ({time.perf_counter() - started:.0f} s)")
+
+
+def load_config(
+    path: Path, out_dir: Path, stain_reference: Path | None
+) -> tuple[PreprocessingConfig, PipelineConfig, list[str]]:
+    """The run's config, adapted to this machine, and what that changes in the result."""
+    config = yaml.safe_load(path.read_text())
+    pre, pipeline = config["preprocessing"], config["pipeline"]
+    warnings = []
+    if not pre.get("cache_dir") or not Path(pre["cache_dir"]).parent.is_dir():
+        pre["cache_dir"] = out_dir / ".tile_cache"
+    stain = pipeline.get("stain") or {}
+    if stain_reference is not None and stain.get("reference"):
+        stain["reference"] = stain_reference
+    reference = stain.get("reference")
+    if reference and not Path(reference).is_file():
+        warnings.append(
+            f"Not stain normalised: the stain reference {reference} is not on this computer."
+        )
+        pipeline["stain"] = {}
+    return PreprocessingConfig(**pre), PipelineConfig(**pipeline), warnings
 
 
 def main() -> None:
@@ -301,21 +348,25 @@ def main() -> None:
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--out-dir", type=Path, required=True)
     parser.add_argument("--workers", type=int, default=8)
+    parser.add_argument(
+        "--stain-reference", type=Path, help="use this image instead of the config's"
+    )
+    parser.add_argument("--tag", default="", help="kept in the manifest, for QuPath")
     args = parser.parse_args()
     if bool(args.slides) == args.all:
         parser.error("give slides, or --all")
 
     from stamp.preprocessing import supported_extensions
 
-    config = yaml.safe_load(args.config.read_text())
-    pre = PreprocessingConfig(**config["preprocessing"])
-    cfg = PipelineConfig(**config["pipeline"])
+    pre, cfg, warnings = load_config(args.config, args.out_dir, args.stain_reference)
     torch.set_num_threads(1)  # the processes share the work, and forking needs it
-    found = {
-        p.stem: p
-        for p in sorted(pre.wsi_dir.glob("**/*"))
-        if p.suffix.lower() in supported_extensions
-    }
+    found = {}
+    if args.all or not all(Path(name).is_file() for name in args.slides):
+        found = {
+            p.stem: p
+            for p in sorted(pre.wsi_dir.glob("**/*"))
+            if p.suffix.lower() in supported_extensions
+        }
     failed = []
     for name in found if args.all else args.slides:
         path = Path(name) if Path(name).is_file() else found.get(name)
@@ -324,7 +375,15 @@ def main() -> None:
             failed.append(name)
             continue
         try:
-            export(path, pre, cfg, args.out_dir, args.workers)
+            export(
+                path,
+                pre,
+                cfg,
+                args.out_dir,
+                args.workers,
+                tag=args.tag,
+                warnings=warnings,
+            )
         except Exception as error:  # one bad slide shouldn't stop the others
             print(f"{name}: failed: {type(error).__name__}: {error}")
             failed.append(name)
