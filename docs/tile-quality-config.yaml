@@ -1,5 +1,5 @@
 # tall_s0_raw plus masking of everything that is not tissue (see src/stamp/preprocessing/README.md, 'Mask or drop').
-# Pen ink, black fibres and lines are masked (pen_mask). A tile is dropped for two reasons only, before sampling: less than 55% of it
+# Pen ink, black fibres and lines are masked (pen_mask). A tile is dropped for two reasons only, before sampling: less than 25% of it
 # is tissue after masking (min_tissue_after_masking), or it is blurred (tile_quality.min_texture). Sampling here is 1024 random tiles per patient (set enabled: false for all tiles).
 preprocessing:
   output_dir: /csse/research/cancerimages/CRC_Dataset/patient_pipeline
@@ -51,7 +51,7 @@ pipeline:
     pen_grow: null
     min_tissue: null
     min_he_fraction: null
-    min_tissue_after_masking: 0.55
+    min_tissue_after_masking: 0.25
     background_cutoff: 220
     mask_background: false
     mask_hole_px: 200

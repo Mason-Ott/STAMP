@@ -126,13 +126,15 @@ pipeline:
 ```yaml
 filters:
   pen_mask: {blue_teal: true, black_lines: true}  # set to white: pen ink, black fibres and lines
-  min_tissue_after_masking: 0.55   # `too little tissue`: less than 55% of the tile is neither glass nor masked
+  min_tissue_after_masking: 0.25   # `too little tissue`: less than 25% of the tile is neither glass nor masked
   tile_quality:                    # `blurred`: the only quality rule left on
     {min_texture: 1.7, max_black: null, max_flat: null, min_white_point: null, red_wash: false, black_line: false, max_blue_ink: null}
 ```
 
 - Tissue is judged in the filter step, with the masks the extract step will use, so a sample of N tiles comes from
-  tiles that have enough tissue. Blood counts as tissue. `<slide>.tiles.csv` has the share as `tissue`.
+  tiles that have enough tissue. Blood counts as tissue. On six slides, 0.55 dropped 30% of the tiles the old rules
+  kept, many of them good glands at a tissue edge; below 0.25 there are mostly slivers next to glass.
+  `<slide>.tiles.csv` has the share as `tissue`.
 - `pen_mask.black_lines` finds fibres by colour, not only darkness: they are neutral grey, dense nuclei are purple.
   Thresholds were set on LNM_A0081 and checked on five other slides.
 - The stain estimate leaves out masked fibres too.
