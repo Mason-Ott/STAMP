@@ -14,6 +14,8 @@ from PIL import Image
 from pydantic import BaseModel, ConfigDict
 from scipy import ndimage
 
+from stamp.preprocessing.slides.image_ops import at_least, hsv, open_square
+
 PenKind = Literal["black pen", "blue pen", "green pen", "red pen"]
 PEN_KINDS: tuple[PenKind, ...] = get_args(PenKind)
 
@@ -300,27 +302,16 @@ RBC_HUE_FROM = 0.96
 RBC_RED_OVER_BLUE = 1.6
 
 
-def _hue_sat_val(rgb: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    a = rgb.astype(np.float32) / 255.0
-    r, g, b = a[..., 0], a[..., 1], a[..., 2]
-    value = a.max(-1)
-    span = value - a.min(-1)
-    saturation = np.where(value > 0, span / np.maximum(value, 1e-6), 0.0)
-    safe = np.maximum(span, 1e-6)
-    hue = np.where(
-        value == r,
-        ((g - b) / safe) % 6,
-        np.where(value == g, (b - r) / safe + 2, (r - g) / safe + 4),
-    )
-    return np.where(span > 0, hue / 6.0, 0.0), saturation, value
-
-
 def he_pixels(tile: Image.Image | np.ndarray) -> np.ndarray:
     """Boolean (h, w): pixels with a pink, red or purple hue and some saturation."""
     rgb = np.asarray(tile.convert("RGB") if isinstance(tile, Image.Image) else tile)
-    hue, sat, val = _hue_sat_val(rgb)
+    return he_colours(*hsv(rgb))
+
+
+def he_colours(hue: np.ndarray, sat: np.ndarray, val: np.ndarray) -> np.ndarray:
+    """`he_pixels`, from what `hsv` gives."""
     return (
-        ((hue >= HE_HUE_FROM) | (hue <= HE_HUE_TO))
+        ((hue >= HE_HUE_FROM * 360) | (hue <= HE_HUE_TO * 360))
         & (sat > HE_MIN_SATURATION)
         & (val > HE_MIN_VALUE)
     )
@@ -337,15 +328,14 @@ def rbc_pixels(tile: Image.Image | np.ndarray, min_px: int = 0) -> np.ndarray:
     and paler). Specks thinner than 2 pixels are removed, and so are spots of fewer
     than `min_px` touching pixels (also diagonally)."""
     rgb = np.asarray(tile.convert("RGB") if isinstance(tile, Image.Image) else tile)
-    hue, sat, val = _hue_sat_val(rgb)
+    hue, sat, val = hsv(rgb)
     red = (
-        ((hue <= RBC_HUE_TO) | (hue >= RBC_HUE_FROM))
+        ((hue <= RBC_HUE_TO * 360) | (hue >= RBC_HUE_FROM * 360))
         & (sat > RBC_MIN_SATURATION)
         & (val > RBC_MIN_VALUE)
-        & (rgb[..., 0].astype(np.float32) > RBC_RED_OVER_BLUE * rgb[..., 2])
+        & (rgb[..., 0] > np.float32(RBC_RED_OVER_BLUE) * rgb[..., 2])
     )
-    red = ndimage.binary_opening(red, structure=np.ones((2, 2)))
-    if min_px > 1 and red.any():
-        labels, _ = ndimage.label(red, structure=np.ones((3, 3)))
-        red &= np.bincount(labels.ravel())[labels] >= min_px
-    return red
+    if not red.any():
+        return red
+    red = open_square(red)
+    return at_least(red, min_px, diagonal=True) if min_px > 1 else red

@@ -19,6 +19,7 @@ from pathlib import Path
 from collections.abc import Callable
 from typing import Literal
 
+import cv2
 import numpy as np
 from PIL import Image
 
@@ -32,6 +33,8 @@ A tile with fewer than this share of such pixels is left alone."""
 
 _TRANSMITTED_LIGHT = 240
 _OD_THRESHOLD = 0.15  # torchstain's defaults (Io, beta)
+_OPTICAL_DENSITY = -np.log((np.arange(256) + 1) / _TRANSMITTED_LIGHT).astype(np.float32)
+"""For each value a channel can have."""
 
 
 SAVED_REFERENCES = Path(__file__).parent / "stain_references"
@@ -298,6 +301,14 @@ class SlideMacenko:
         self.stain_vectors, _, self.max_concentration = compute(
             image, _TRANSMITTED_LIGHT, 1, _OD_THRESHOLD
         )
+        # Optical density to stain concentrations, scaled, and back with the reference's
+        # stain colours: all linear, so one 3 x 3 matrix for the whole slide
+        scale = self._reference.maxCRef / self.max_concentration
+        self._recolour = (
+            self._reference.HERef.double().numpy()
+            * scale.double().numpy()
+            @ np.linalg.pinv(self.stain_vectors.double().numpy())
+        ).astype(np.float32)
         self.rbc = rbc
         self.rbc_min_px = rbc_min_px
         self.rbc_map: tuple[RbcColour, RbcColour] | None = None
@@ -314,8 +325,6 @@ class SlideMacenko:
     def __call__(
         self, tile: Image.Image, valid: np.ndarray | None = None
     ) -> Image.Image:
-        import torch
-
         from stamp.preprocessing.slides.filters import rbc_pixels
 
         rgb = np.asarray(tile.convert("RGB"))
@@ -328,19 +337,11 @@ class SlideMacenko:
             raise StainFailure("no pixels to normalise")
         out = rgb.copy()
         if mask.any():
-            pixels = torch.from_numpy(rgb[mask]).float()
-            od = -torch.log((pixels + 1) / _TRANSMITTED_LIGHT)
-            concentrations = torch.linalg.lstsq(self.stain_vectors, od.T)[0]
-            concentrations = concentrations * (
-                self._reference.maxCRef / self.max_concentration
-            ).unsqueeze(-1)
-            recoloured = _TRANSMITTED_LIGHT * torch.exp(
-                -torch.matmul(self._reference.HERef, concentrations)
-            )
-            result = recoloured.clamp(0, 255).T.numpy()
-            if not np.isfinite(result).all():
+            if not np.isfinite(self._recolour).all():
                 raise StainFailure("non-finite result")
-            out[mask] = result.astype(np.uint8)
+            density = cv2.transform(cv2.LUT(rgb, _OPTICAL_DENSITY), self._recolour)
+            result = np.minimum(_TRANSMITTED_LIGHT * cv2.exp(-density), 255)
+            out[mask] = result.astype(np.uint8)[mask]
         if blood.any() and self.rbc_map is not None:
             out[blood] = self.rbc_map[0].map(rgb[blood], self.rbc_map[1])
         return Image.fromarray(out, mode="RGB")

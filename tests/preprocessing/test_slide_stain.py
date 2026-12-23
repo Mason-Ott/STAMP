@@ -115,3 +115,18 @@ def test_stain_config_validation():
         StainConfig(method="reinhard", reference=__file__, scope="slide")
     with pytest.raises(ValueError, match="scope: slide"):
         StainConfig(method="macenko", reference=__file__, rbc="raw")
+
+
+def test_slide_stain_is_macenko_with_the_slides_own_stain():
+    import torch
+
+    normaliser, _ = slide_fit("include")
+    tile = stained(HEMATOXYLIN, EOSIN, seed=5)
+    od = -torch.log((torch.from_numpy(np.array(tile)).reshape(-1, 3).float() + 1) / 240)
+    stains = torch.linalg.lstsq(normaliser.stain_vectors, od.T)[0]
+    reference = normaliser._reference
+    stains *= (reference.maxCRef / normaliser.max_concentration)[:, None]
+    expected = (240 * torch.exp(-reference.HERef @ stains)).clamp(0, 255).T.numpy()
+    result = np.asarray(normaliser(tile)).reshape(-1, 3)
+    assert np.abs(result - expected).max() <= 1.01  # rounded down
+

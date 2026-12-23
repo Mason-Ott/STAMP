@@ -94,6 +94,7 @@ pipeline:
     max_slides: null
   encoder_device: null
   batch_size: 64
+  precision: half
   num_workers: 4
   allow_missing_slides: false
   keep_intermediates: true

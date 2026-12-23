@@ -517,6 +517,11 @@ class PipelineConfig(BaseModel):
 
     batch_size: int = Field(default=64, gt=0)
 
+    precision: Literal["full", "half"] = "full"
+    """half: run the extractor in half precision (float16), about 3 times faster on a GPU.
+    Features are saved as float16 either way and differ by about 0.1%, so use one setting
+    for a whole experiment. Without effect on a CPU."""
+
     num_workers: int = Field(default=4, ge=0)
     """DataLoader workers decoding cached JPEG tiles during extraction."""
 

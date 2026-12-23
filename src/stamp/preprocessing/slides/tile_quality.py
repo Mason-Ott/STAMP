@@ -14,9 +14,18 @@ import numpy as np
 import numpy.typing as npt
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field
-from scipy import ndimage
 
-from stamp.preprocessing.slides.filters import he_pixels
+from stamp.preprocessing.slides.filters import he_colours
+from stamp.preprocessing.slides.image_ops import (
+    at_least,
+    blur,
+    darkest_brightest,
+    dilate,
+    erode,
+    hsv,
+    parts,
+    percentile,
+)
 
 # Reasons, as shown in logs, overviews and the per-tile table.
 BLACK = "black ink"
@@ -63,84 +72,70 @@ class TileQualityRule(BaseModel):
     whitened (`pen_mask.blue_teal`) than dropped."""
 
 
-def _hsv(a: npt.NDArray[np.uint8]):
-    a = a.astype(np.float32) / 255
-    mx, mn = a.max(-1), a.min(-1)
-    d = np.maximum(mx - mn, 1e-6)
-    r, g, b = a[..., 0], a[..., 1], a[..., 2]
-    h = (
-        np.where(
-            mx == r,
-            ((g - b) / d) % 6,
-            np.where(mx == g, (b - r) / d + 2, (r - g) / d + 4),
-        )
-        * 60
-    )
-    return h, np.where(mx > 0, (mx - mn) / np.maximum(mx, 1e-6), 0), mx
-
-
-def _components(m: npt.NDArray[np.bool_], min_area: int) -> npt.NDArray[np.bool_]:
-    lab, n = ndimage.label(m)
-    if n == 0:
-        return m
-    area = ndimage.sum(m, lab, range(1, n + 1))
-    return np.isin(lab, 1 + np.flatnonzero(area >= min_area))
-
-
 def blue_teal_ink(tile: Image.Image | npt.NDArray[np.uint8]) -> npt.NDArray[np.bool_]:
     """Blue and teal pen ink, widened by 3 px. Teal/cyan (hue 160-215) counts from 6 px up; true blue
     (215-255) only as blobs of 40+ px, because single bluish pixels inside dark hematoxylin tissue are
     nuclei. Purple (hue above 255) is never touched."""
     a = np.asarray(tile.convert("RGB") if isinstance(tile, Image.Image) else tile)
-    h, s, v = _hsv(a)
-    teal = _components((h > 160) & (h <= 215) & (s > 0.15) & (v > 0.15), 6)
-    blue = _components((h > 215) & (h <= 255) & (s > 0.15) & (v > 0.15), 40)
-    return ndimage.binary_dilation(teal | blue, iterations=3)
+    return _blue_teal(*hsv(a))
+
+
+def _blue_teal(h, s, v) -> npt.NDArray[np.bool_]:
+    lit = (s > 0.15) & (v > 0.15)
+    teal = at_least((h > 160) & (h <= 215) & lit, 6)
+    blue = at_least((h > 215) & (h <= 255) & lit, 40)
+    return dilate(teal | blue, 3)
+
+
+def _share(mask: npt.NDArray[np.bool_]) -> float:
+    return np.count_nonzero(mask) / mask.size
 
 
 def measure(tile: Image.Image) -> dict[str, float]:
     """All measurements the rules use, on the raw tile (fractions are of the tile's pixels)."""
-    img = tile.convert("RGB")
-    a = np.asarray(img)
+    a = np.asarray(tile.convert("RGB"))
     af = a.astype(np.float32)
-    mx, mn = af.max(-1), af.min(-1)
-    grey = af.mean(-1)
+    darkest, brightest = darkest_brightest(a)
+    chroma = brightest - darkest
+    h, s, v = hsv(a)
 
-    black = float(((mx < 60) & ((mx - mn) < 0.25 * np.maximum(mx, 1) + 8)).mean())
-
-    he = he_pixels(img)
-    inner = ndimage.binary_erosion(
-        ndimage.binary_opening(he, iterations=2), iterations=6
+    black = (brightest < 60) & (
+        chroma < 0.25 * np.maximum(brightest, 1).astype(np.float32) + 8
     )
+
+    he = he_colours(h, s, v)
+    inner = erode(dilate(erode(he, 2), 2), 6)
+    grey = (af[..., 0] + af[..., 1] + af[..., 2]) / 3
     texture = (
-        float(np.abs(grey - ndimage.gaussian_filter(grey, 1.2))[inner].mean())
-        if inner.sum() >= 400
+        float(np.abs(grey - blur(grey, 1.2))[inner].mean())
+        if np.count_nonzero(inner) >= 400
         else float("nan")
     )
 
-    h, s, v = _hsv(a)
-    red = (((h >= 345) | (h <= 15)) & (s > 0.55) & (v > 0.35)).mean()
-    purple = ((h >= 235) & (h <= 335) & (s > 0.15) & (v < 0.85)).mean()
-    neutral_dark = (mx < 90) & ((mx - mn) < 14)
-    lab, n = ndimage.label(ndimage.binary_dilation(neutral_dark, iterations=1))
+    flat = np.ones(he.shape, bool)
+    for channel in range(3):
+        flat &= np.abs(af[..., channel] - percentile(a[..., channel], 50)) < 28
+
+    red = ((h >= 345) | (h <= 15)) & (s > 0.55) & (v > 0.35)
+    purple = (h >= 235) & (h <= 335) & (s > 0.15) & (v < 0.85)
+    neutral_dark = (brightest < 90) & (chroma < 14)
     extent = 0
-    for sl in ndimage.find_objects(lab) if n else []:
-        extent = max(extent, sl[0].stop - sl[0].start, sl[1].stop - sl[1].start)
+    if neutral_dark.any():
+        _, stats = parts(dilate(neutral_dark, 1))
+        extent = stats[1:, 2:4].max()  # the longest side of a part
 
     return {
-        "he_fraction": float(he.mean()),
-        "black": black,
+        "he_fraction": _share(he),
+        "black": _share(black),
         "texture": texture,
-        "flat": float(
-            (np.abs(af - np.median(af.reshape(-1, 3), 0)).max(-1) < 28).mean()
-        ),
-        "white_point": float(np.percentile(mx, 99)),
-        "red": float(red),
-        "purple": float(purple),
-        "green_p99": float(np.percentile(af[..., 1], 99)),
-        "neutral_dark": float(neutral_dark.mean()),
+        "flat": _share(flat),
+        "white_point": percentile(brightest, 99),
+        "red": _share(red),
+        "purple": _share(purple),
+        "green_p99": percentile(a[..., 1], 99),
+        "neutral_dark": _share(neutral_dark),
         "neutral_dark_len": float(extent),
-        "blue_ink": float(blue_teal_ink(a).mean()),
+        "blue_ink": _share(_blue_teal(h, s, v)),
     }
 
 

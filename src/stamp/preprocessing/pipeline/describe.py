@@ -183,6 +183,8 @@ def _step_settings(
             return f"slide_feat_dir {cfg.slide_feat_dir}"
         case StepName.EXTRACT_SLIDES | StepName.EXTRACT:
             text = f"extractor {pre.extractor}, batch_size {cfg.batch_size}"
+            if cfg.precision != "full":
+                text += f", {cfg.precision} precision"
             if step == StepName.EXTRACT and cfg.stain.enabled:
                 text += (
                     f", stain normalisation {cfg.stain.method} to {cfg.stain.reference}"

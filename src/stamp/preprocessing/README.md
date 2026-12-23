@@ -102,6 +102,9 @@ pipeline:
   tile. It does not change the filter step, so it shares `shared/` with runs
   without it. A tile whose non-masked pixels are too few (< 100) counts as a stain
   failure and goes in raw (still masked).
+- **`precision: half`** (default `full`) runs the extractor in float16, about 3 times faster on
+  a GPU. Features are saved as float16 either way; conch1_5's differ by about 0.1% from full
+  precision. A run can't mix the two, and an experiment shouldn't either.
 - **`stain.scope: slide`** (Macenko only) estimates the stain once per slide instead
   of once per tile. The stain vectors and concentration scaling come from the
   tissue pixels (no glass, ink, or non-H&E colours) of `slide_tiles` random tiles of the

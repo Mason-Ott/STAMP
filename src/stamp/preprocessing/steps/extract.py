@@ -61,6 +61,8 @@ class ExtractionSettings:
     device: str
     batch_size: int
     num_workers: int
+    precision: str = "full"
+    """half: run the model in float16 (on a GPU)."""
     stain_method: StainMethod = "none"
     stain_reference: Path | None = None
     """Recolour each tile to match this image before the model sees it."""
@@ -273,17 +275,27 @@ def _run_model(
         shuffle=False,
         pin_memory=settings.device.startswith("cuda"),
     )
+    half = settings.precision == "half" and settings.device.startswith("cuda")
     batches, blank = [], []
     n_failed = 0
     try:
-        with torch.inference_mode():
+        with (
+            torch.inference_mode(),
+            torch.autocast("cuda", dtype=torch.float16, enabled=half),
+        ):
             for tiles, normalised, white in loader:
                 n_failed += int((~normalised).sum())
                 blank.append(white)
                 batches.append(extractor.model(tiles.to(settings.device)).half().cpu())
     finally:
         dataset.close()
-    return torch.cat(batches).numpy(), n_failed, torch.cat(blank).numpy()
+    feats = torch.cat(batches)
+    if half and not torch.isfinite(feats).all():
+        raise ValueError(
+            "the extractor gives values too large for half precision; "
+            "use pipeline.precision: full"
+        )
+    return feats.numpy(), n_failed, torch.cat(blank).numpy()
 
 
 class _TileImages(Dataset):

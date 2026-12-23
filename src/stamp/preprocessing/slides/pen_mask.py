@@ -34,6 +34,12 @@ from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field
 from scipy import ndimage
 
+from stamp.preprocessing.slides.image_ops import (
+    blur,
+    darkest_brightest,
+    dilate,
+    parts,
+)
 from stamp.preprocessing.slides.tile_cache import TilePosition, tile_members
 from stamp.preprocessing.slides.tile_quality import blue_teal_ink
 
@@ -238,15 +244,14 @@ def black_ink(
     tile has fewer than `rule.black_share` of them."""
     if not rule.black:
         return None
-    pixels = tile.astype(np.int16)
-    brightest = pixels.max(axis=-1)
+    darkest, brightest = darkest_brightest(tile)
     black = (brightest < rule.black_cutoff) & (
-        brightest - pixels.min(axis=-1) <= rule.black_max_chroma
+        brightest - darkest <= rule.black_max_chroma
     )
     if black.mean() < rule.black_share:
         return None
     if rule.black_dilation_px:
-        black = ndimage.binary_dilation(black, iterations=rule.black_dilation_px)
+        black = dilate(black, rule.black_dilation_px)
     return black
 
 
@@ -257,13 +262,10 @@ _LINE_LENGTH_PX = 16
 
 def _long(mask: npt.NDArray[np.bool_]) -> npt.NDArray[np.bool_]:
     """The connected parts of `mask` whose bounding box is at least `_LINE_LENGTH_PX` across."""
-    labels, _ = ndimage.label(ndimage.binary_dilation(mask))
-    long = [
-        i
-        for i, (rows, cols) in enumerate(ndimage.find_objects(labels), start=1)
-        if np.hypot(rows.stop - rows.start, cols.stop - cols.start) >= _LINE_LENGTH_PX
-    ]
-    return mask & np.isin(labels, long)
+    labels, stats = parts(dilate(mask, 1))
+    long = np.hypot(stats[:, 2], stats[:, 3]) >= _LINE_LENGTH_PX
+    long[0] = False
+    return mask & long[labels]
 
 
 def black_lines(tile: npt.NDArray[np.uint8]) -> npt.NDArray[np.bool_]:
@@ -274,20 +276,25 @@ def black_lines(tile: npt.NDArray[np.uint8]) -> npt.NDArray[np.bool_]:
     starts where that is certain and is followed into its thinner parts, where tissue
     (or glass) shines through.
     """
-    rgb = ndimage.gaussian_filter(tile.astype(np.float32), (1, 1, 0))
-    grey = rgb.mean(axis=-1)
-    purple = (rgb[..., 0] + rgb[..., 2]) / 2 - rgb[..., 1]
-    chroma = rgb.max(axis=-1) - rgb.min(axis=-1)
-    seed = _long((grey < 85) & (purple < 12) & (chroma < 28))
+    rgb = blur(tile.astype(np.float32), 1)
+    r, g, b = rgb[..., 0], rgb[..., 1], rgb[..., 2]
+    grey = (r + g + b) / 3
+    purple = (r + b) / 2 - g
+    darkest, brightest = darkest_brightest(rgb)
+    chroma = brightest - darkest
+    seed = (grey < 85) & (purple < 12) & (chroma < 28)
+    if seed.any():
+        seed = _long(seed)
     if not seed.any():
         return seed
     over_tissue = (grey < 145) & (purple < 27) & (chroma < 50)
     over_glass = (grey < 200) & (purple < 8) & (chroma < 16)
     line = _long(over_tissue | over_glass | seed)
-    reached = ndimage.binary_propagation(
-        seed, mask=ndimage.binary_dilation(line, iterations=4)
-    )
-    return ndimage.binary_dilation(line & reached, iterations=2)
+    # everything connected to a seed, across gaps of up to 8 px
+    labels, stats = parts(dilate(line, 4))
+    reached = np.zeros(len(stats), bool)
+    reached[labels[seed]] = True
+    return dilate(line & reached[labels], 2)
 
 
 def ink_mask(

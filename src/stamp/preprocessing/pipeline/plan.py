@@ -361,7 +361,10 @@ def _base_extraction(
     pre: PreprocessingConfig, cfg: PipelineConfig
 ) -> extract.ExtractionSettings:
     return extract.ExtractionSettings(
-        device=str(pre.device), batch_size=cfg.batch_size, num_workers=cfg.num_workers
+        device=str(pre.device),
+        batch_size=cfg.batch_size,
+        num_workers=cfg.num_workers,
+        precision=cfg.precision,
     )
 
 
@@ -531,6 +534,8 @@ def _identity(config: dict[str, Any]) -> dict[str, Any]:
         "drop_edge_tiles": pipeline["drop_edge_tiles"],
         "virtual_gap_tiles": pipeline["virtual_gap_tiles"],
         "slide_feat_dir": pipeline["slide_feat_dir"],
+        # only when it isn't the default, so runs recorded before it existed still match
+        **({"precision": "half"} if pipeline.get("precision") == "half" else {}),
         # imported features don't come from this pipeline's tiler
         "tiling_version": None
         if pipeline["slide_feat_dir"]
