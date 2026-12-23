@@ -101,14 +101,22 @@ class Macenko:
     @classmethod
     def load(cls, path: Path) -> "Macenko":
         """The normaliser `save` wrote."""
+        values = json.loads(path.read_text())
+        return cls.from_values(values["stain_vectors"], values["max_concentration"])
+
+    @classmethod
+    def from_values(cls, stain_vectors, max_concentration) -> "Macenko":
+        """The normaliser with these target stains: `stain_vectors` 3 x 2 (optical
+        density in R, G, B of haematoxylin, then eosin), `max_concentration` 2 values."""
         import torch
         from torchstain.torch.normalizers import TorchMacenkoNormalizer
 
-        values = json.loads(path.read_text())
         normaliser = cls.__new__(cls)
         normaliser._normalizer = TorchMacenkoNormalizer()
-        normaliser._normalizer.HERef = torch.tensor(values["stain_vectors"])
-        normaliser._normalizer.maxCRef = torch.tensor(values["max_concentration"])
+        normaliser._normalizer.HERef = torch.tensor(stain_vectors, dtype=torch.float32)
+        normaliser._normalizer.maxCRef = torch.tensor(
+            max_concentration, dtype=torch.float32
+        )
         return normaliser
 
     def __call__(
