@@ -9,11 +9,17 @@ extractor is needed.
 
 Writes, per slide:
   <slide>_overview.png  the slide, with the colour ink found outlined: green for
-                        blue/green ink, yellow for red ink
+                        blue/green ink, yellow for red ink; and boxes around tiles
+                        where the per-tile rules find at least 1% ink: magenta for
+                        black ink and black lines, cyan for blue/teal ink
   <slide>_tiles.png     the tiles with the most ink, one per row:
                         raw | ink outlined in green | what the model gets
-  <slide>_tiles.csv     every tile: share of ink, of glass, of red blood cells, and
-                        of white once masked
+  <slide>_tiles.csv     every tile: share of ink (all of it, as the extract step
+                        masks it), then per colour (red: the slide's red ink;
+                        blue_teal: the slide's blue/green ink and the per-tile
+                        blue/teal rule; black: black ink and black lines; colours can
+                        overlap), of glass, of red blood cells, and of white once
+                        masked
 and prints how many tiles would be dropped at several limits on the white share. The
 pipeline itself doesn't drop tiles for this.
 """
@@ -33,12 +39,15 @@ from stamp.preprocessing.pipeline.plan import extraction_settings
 from stamp.preprocessing.slides.filters import rbc_pixels
 from stamp.preprocessing.slides.pen_mask import (
     PenMaskRule,
+    SlidePenMask,
     black_ink,
+    black_lines,
     cool_ink,
+    ink_mask,
     red_ink,
     slide_mosaic,
-    slide_pen_mask,
 )
+from stamp.preprocessing.slides.tile_quality import blue_teal_ink
 from stamp.preprocessing.slides.rules_size import enlarge, rules_copy, rules_px
 from stamp.preprocessing.slides.tile_cache import TileReader, read_tile_positions
 from stamp.preprocessing.config import PreprocessingConfig
@@ -46,6 +55,8 @@ from stamp.preprocessing.steps import extract, tile
 
 WHITE_LIMITS = (0.30, 0.45, 0.60, 0.75, 0.90)
 COOL_COLOUR, RED_COLOUR = (0, 200, 0), (255, 200, 0)
+BLACK_BOX, BLUE_TEAL_BOX = (255, 0, 255), (0, 200, 255)
+BOX_SHARE = 0.01
 
 
 def outline(rgb: np.ndarray, mask: np.ndarray, colour, width: int = 2) -> np.ndarray:
@@ -75,17 +86,28 @@ def preview(
         print(f"{name}: no tiles")
         return
 
-    picture, _, _ = slide_mosaic(cache, pre.tile_size_um, rule.cell_um)
+    picture, origin, cells = slide_mosaic(cache, pre.tile_size_um, rule.cell_um)
     marked = picture
+    by_colour: dict[str, SlidePenMask] = {}
+    slide_ink = None
     if rule.colour:
-        for find, colour in ((cool_ink, COOL_COLOUR), (red_ink, RED_COLOUR)):
+        for colour_name, find, colour in (
+            ("blue_teal", cool_ink, COOL_COLOUR),
+            ("red", red_ink, RED_COLOUR),
+        ):
             found = find(picture)
             if rule.dilation_cells:
                 found = ndimage.binary_dilation(found, iterations=rule.dilation_cells)
             marked = outline(marked, found, colour)
-    Image.fromarray(marked).save(out / f"{name}_overview.png")
-
-    slide_ink = slide_pen_mask(cache, pre.tile_size_um, rule)
+            by_colour[colour_name] = SlidePenMask(found, origin, cells, pre.tile_size_um)
+        # the same as slide_pen_mask: dilating each colour and joining them is
+        # dilating them joined
+        slide_ink = SlidePenMask(
+            by_colour["blue_teal"].mask | by_colour["red"].mask,
+            origin,
+            cells,
+            pre.tile_size_um,
+        )
     reader = TileReader()
     try:
         table, inks = [], []
@@ -93,11 +115,19 @@ def preview(
             rgb = np.asarray(
                 rules_copy(reader.read(str(cache), position)).convert("RGB")
             )
-            ink = np.zeros(rgb.shape[:2], bool)
-            if slide_ink is not None:
-                ink |= slide_ink.for_tile(position, rules_px(size))
-            if (black := black_ink(rgb, rule)) is not None:
-                ink |= black
+            px = rules_px(size)
+            ink = ink_mask(
+                rgb, rule, None if slide_ink is None else slide_ink.for_tile(position, px)
+            )
+            none = np.zeros(rgb.shape[:2], bool)
+            red = by_colour["red"].for_tile(position, px) if by_colour else none
+            cool = by_colour["blue_teal"].for_tile(position, px) if by_colour else none
+            if rule.blue_teal:
+                cool = cool | blue_teal_ink(rgb)
+            black = black_ink(rgb, rule)
+            black = none if black is None else black
+            if rule.black_lines:
+                black = black | black_lines(rgb)
             glass = (
                 np.asarray(Image.fromarray(rgb).convert("L"))
                 >= settings.background_cutoff
@@ -106,6 +136,9 @@ def preview(
                 (
                     *position,
                     ink.mean(),
+                    red.mean(),
+                    cool.mean(),
+                    black.mean(),
                     glass.mean(),
                     (rbc_pixels(rgb) & ~ink).mean(),
                     (glass | ink).mean(),
@@ -116,12 +149,27 @@ def preview(
         with (out / f"{name}_tiles.csv").open("w", newline="") as file:
             writer = csv.writer(file)
             writer.writerow(
-                ["x_um", "y_um", "ink", "glass", "red_blood_cells", "white_after_mask"]
+                [
+                    "x_um", "y_um", "ink", "red", "blue_teal", "black",
+                    "glass", "red_blood_cells", "white_after_mask",
+                ]
             )
             writer.writerows([*r[:2], *(round(float(v), 4) for v in r[2:])] for r in table)
 
         share = np.array([r[2] for r in table])
-        white = np.array([r[5] for r in table])
+        white = np.array([r[8] for r in table])
+        draw = ImageDraw.Draw(overview := Image.fromarray(marked))
+        for r in table:
+            for value, colour in ((r[5], BLACK_BOX), (r[4], BLUE_TEAL_BOX)):
+                if value >= BOX_SHARE:
+                    col = round((r[0] - origin[0]) / pre.tile_size_um)
+                    row = round((r[1] - origin[1]) / pre.tile_size_um)
+                    draw.rectangle(
+                        (col * cells, row * cells, (col + 1) * cells - 1, (row + 1) * cells - 1),
+                        outline=colour,
+                    )
+                    break
+        overview.save(out / f"{name}_overview.png")
         inky = np.argsort(-share, kind="stable")[:rows]
         inky = inky[share[inky] > 0]
         if len(inky):
