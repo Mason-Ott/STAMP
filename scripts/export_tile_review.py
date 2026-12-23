@@ -268,6 +268,7 @@ def export(
                     **(images[col, row][0] if (col, row) in images else {}),
                     **measured.get((col, row), {}),
                 }.items()
+                if math.isfinite(v)  # nan: could not be measured, so left empty
             },
         }
         for col, row in status
