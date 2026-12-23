@@ -92,6 +92,7 @@ def _measure_slide(slide_path: Path, n_tiles: int, min_tissue: float, out_dir: P
 
     from stamp.preprocessing.slides.filters import background_mask, rbc_pixels
     from stamp.preprocessing.slides.pen_mask import ink_mask, slide_pen_mask
+    from stamp.preprocessing.slides.rules_size import enlarge, rules_copy, rules_px
     from stamp.preprocessing.slides.tile_cache import TileReader, read_tile_positions
     from stamp.preprocessing.stain import _OPTICAL_DENSITY
     from stamp.preprocessing.steps.extract import _fit_slide_stain, prepare_tile
@@ -125,9 +126,12 @@ def _measure_slide(slide_path: Path, n_tiles: int, min_tissue: float, out_dir: P
             position = (float(positions[index][0]), float(positions[index][1]))
             tile = reader.read(cache, position).convert("RGB")
             rgb = np.asarray(tile)
-            ink = None if ink_slide is None else ink_slide.for_tile(position, pre.tile_size_px)
-            masked = ink_mask(rgb, rule, ink) if rule is not None else np.zeros(rgb.shape[:2], bool)
-            tissue = ~background_mask(tile, base.background_cutoff, base.mask_hole_px, False) & ~masked
+            small = rules_copy(tile)  # the rules judge a 224 px copy, as in the pipeline
+            small_rgb = np.asarray(small)
+            ink = None if ink_slide is None else ink_slide.for_tile(position, rules_px(pre.tile_size_px))
+            masked = ink_mask(small_rgb, rule, ink)
+            small_tissue = ~background_mask(small, base.background_cutoff, base.mask_hole_px, False) & ~masked
+            tissue = enlarge(small_tissue, tile.size)
             if tissue.mean() < min_tissue:
                 continue
             od = Image.fromarray(rgb)
@@ -138,7 +142,7 @@ def _measure_slide(slide_path: Path, n_tiles: int, min_tissue: float, out_dir: P
                 "x": position[0], "y": position[1],
                 "tissue": round(float(tissue.mean()), 3),
                 "h": round(float(conc[:, 0].mean()), 4), "e": round(float(conc[:, 1].mean()), 4),
-                "rbc": round(float((rbc_pixels(rgb, 15) & tissue).mean()), 4),
+                "rbc": round(float((rbc_pixels(small_rgb, 15) & small_tissue).mean()), 4),
                 "od": round(float(density.mean()), 4),
             })
             n_pixels += int(tissue.sum())

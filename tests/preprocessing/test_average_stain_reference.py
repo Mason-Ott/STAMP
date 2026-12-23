@@ -165,3 +165,35 @@ def test_estimate_is_the_pipelines_own_slide_stain_with_rbc_include(dataset, mak
     other["pipeline"]["stain"]["slide_tiles"] = 30
     config.write_text(yaml.safe_dump(other))
     assert subprocess.run([*command, "--slides", "S3"], capture_output=True).returncode != 0
+
+
+def test_compare_works_on_tiles_of_448_px(dataset, make_configs, tmp_path):
+    """The pen mask is found on a 224 px copy; the compared tiles keep their size."""
+    from stamp.preprocessing.steps import tile
+
+    reference = tmp_path / "reference.png"
+    stained(HEMATOXYLIN, EOSIN, seed=0, size=128).save(reference)
+    pre, cfg = make_configs(
+        stain={"method": "macenko", "reference": reference, "scope": "slide", "slide_tiles": 20},
+        filters={"pen_mask": {"black_lines": True}},
+    )
+    pre = pre.model_copy(update={"tile_size_px": 448, "cache_dir": tmp_path / "cache"})
+    config = tmp_path / "config.yaml"
+    config.write_text(yaml.safe_dump(
+        {"preprocessing": pre.model_dump(mode="json"), "pipeline": cfg.model_dump(mode="json")}
+    ))
+    tile.ensure_tile_cache(
+        dataset.wsi_dir / "S3.tiff",
+        tile.TilingSettings.from_config(pre, cache_dir=pre.cache_dir, drop_edge_tiles=True, overview_dir=None),
+    )
+    out = tmp_path / "out"
+    result = subprocess.run(
+        [sys.executable, SCRIPT.with_name("compare_stain_targets.py"), "--config", config,
+         "--out-dir", out, "--condition", "raw:none", "--condition", "current:config",
+         "--slides", "S3", "--tiles", "2", "--min-tissue", "0.05", "--workers", "1"],
+        capture_output=True, text=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert {r["condition"] for r in script.read_table(out / "slides.csv")} == {"raw", "current"}
+    with np.load(out / "tiles" / "S3.npz") as tiles:
+        assert tiles["raw"].shape[1:] == (448, 448, 3)
