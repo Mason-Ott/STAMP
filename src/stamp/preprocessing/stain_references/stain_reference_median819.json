@@ -1,0 +1,23 @@
+{
+ "method": "macenko",
+ "source": "median of the slide-level Macenko stains (rbc: include) of 819 slides, each slide weighted equally; each stain vector scaled to length 1",
+ "exact": true,
+ "stain_vectors": [
+  [
+   0.515738308429718,
+   0.18085135519504547
+  ],
+  [
+   0.7378674149513245,
+   0.8239431381225586
+  ],
+  [
+   0.435391366481781,
+   0.5370386242866516
+  ]
+ ],
+ "max_concentration": [
+  2.3459579944610596,
+  1.6724380254745483
+ ]
+}
