@@ -21,11 +21,13 @@ import json
 import math
 from collections import Counter, defaultdict
 from pathlib import Path
+from zipfile import ZipFile
 
 import numpy as np
 from PIL import Image
 
-INK, GLASS = 1, 4
+INK, RBC, GLASS = 1, 2, 4  # bits in the review's masks
+MASKED, BLOOD = 1, 2  # values in the corrected marks
 CORRECTIONS_FORMAT = 1
 
 
@@ -102,30 +104,49 @@ def read_slide(folder: Path, reviews: Path, notes: list[str]) -> tuple[list, lis
             }
         )
     masks = []
-    painted = sorted(folder.glob("*_*.png"))
-    if painted:
-        from zipfile import ZipFile
-
+    with ZipFile(review / "masks.zip") as file:
+        names = set(file.namelist())
         bits = INK | (GLASS if manifest["filters"].get("mask_background") else 0)
-        with ZipFile(review / "masks.zip") as file:
-            names = set(file.namelist())
-            for path in painted:
-                if path.name not in names:
-                    notes.append(f"{folder.name} {path.stem}: mask skipped, no image")
-                    continue
-                truth = np.asarray(Image.open(path)) > 0
-                with file.open(path.name) as stream:
-                    found = (np.asarray(Image.open(stream)) & bits) > 0
-                if truth.shape != found.shape:
-                    notes.append(f"{folder.name} {path.stem}: mask skipped, other size")
-                    continue
-                masks.append(
-                    {
-                        "should": int(truth.sum()),
-                        "missed": int((truth & ~found).sum()),
-                        "tissue": int((~truth).sum()),
-                        "extra": int((found & ~truth).sum()),
+
+        def by_rules(name: str) -> tuple[np.ndarray, np.ndarray]:
+            """The rules' marks of a tile, and where its glass is."""
+            with file.open(name) as stream:
+                found = np.asarray(Image.open(stream))
+            marks = np.where(
+                (found & bits) > 0, MASKED, np.where(found & RBC, BLOOD, 0)
+            )
+            return marks, (found & GLASS) > 0
+
+        for path in sorted(folder.glob("*_*.png")):
+            if path.name not in names:
+                notes.append(f"{folder.name} {path.stem}: marks skipped, no image")
+                continue
+            truth, (found, _) = np.asarray(Image.open(path)), by_rules(path.name)
+            if truth.shape != found.shape:
+                notes.append(f"{folder.name} {path.stem}: marks skipped, other size")
+                continue
+            masks.append(
+                {
+                    kind: {
+                        "should": int((truth == value).sum()),
+                        "missed": int(((truth == value) & (found != value)).sum()),
+                        "others": int((truth != value).sum()),
+                        "extra": int(((found == value) & (truth != value)).sum()),
                     }
+                    for kind, value in (("masked", MASKED), ("blood", BLOOD))
+                }
+            )
+        # How much tissue is left is what "too little tissue" is about. With the corrected
+        # marks if there are any, so it doesn't depend on the rules' mistakes.
+        for row in rows:
+            name = f"{row['col']}_{row['row']}.png"
+            if name in names:
+                marks, glass = by_rules(name)
+                if (folder / name).exists():
+                    marks = np.asarray(Image.open(folder / name))
+                row["tissue_before"] = round(float((~glass).mean()), 4)
+                row["tissue_after"] = round(
+                    float((~glass & (marks != MASKED)).mean()), 4
                 )
     return rows, masks, len(sample.keys() - answers.keys())
 
@@ -198,18 +219,21 @@ def report(
         lines.append("    none")
     if unsure:
         lines.append(f"{unsure:>5}  marked unsure, not scored")
-    lines += ["", f"MASKS: {len(masks)} tiles with a mask you painted or confirmed"]
-    if masks:
-        total = {k: sum(m[k] for m in masks) for k in masks[0]}
+    lines += ["", f"MARKS: {len(masks)} tiles with marks you drew or confirmed"]
+    for kind, name in (("masked", "Not tissue"), ("blood", "Blood")):
+        total = Counter()
+        for tile in masks:
+            total.update(tile[kind])
         if total["should"]:
             lines.append(
-                f"Pixels that should be masked but aren't: {percent(total['missed'] / total['should'])}"
+                f"{name}: the rules miss {percent(total['missed'] / total['should'])} of it"
             )
-        if total["tissue"]:
+        if total["others"]:
             lines.append(
-                f"Pixels masked that shouldn't be: {percent(total['extra'] / total['tissue'])}"
+                f"{name}: the rules wrongly mark {percent(total['extra'] / total['others'])} of the rest"
             )
-        lines.append("You chose these tiles, so this isn't the rate over all tiles.")
+    if masks:
+        lines.append("You chose these tiles, so these aren't the rates over all tiles.")
     if notes:
         lines += ["", "NOTES", *notes]
     return "\n".join(lines)
