@@ -234,12 +234,7 @@ jobs:
           "conch1_5",
           "uni",
           "uni2",
-          "dino-bloom",
           "gigapath",
-          "h-optimus-0",
-          "h-optimus-1",
-          "mstar",
-          "plip",
         ]
     steps:
     - uses: actions/checkout@v5

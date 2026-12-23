@@ -168,16 +168,6 @@ def extract_(
 
             extractor = uni2()
 
-        case ExtractorName.DINO_BLOOM:
-            from stamp.preprocessing.extractor.dinobloom import dino_bloom
-
-            extractor = dino_bloom()
-
-        case ExtractorName.RED_DINO:
-            from stamp.preprocessing.extractor.reddino import reddino
-
-            extractor = reddino()
-
         case ExtractorName.VIRCHOW:
             from stamp.preprocessing.extractor.virchow import virchow
 
@@ -193,50 +183,10 @@ def extract_(
 
             extractor = virchow2()
 
-        case ExtractorName.H_OPTIMUS_0:
-            from stamp.preprocessing.extractor.h_optimus_0 import h_optimus_0
-
-            extractor = h_optimus_0()
-
-        case ExtractorName.H_OPTIMUS_1:
-            from stamp.preprocessing.extractor.h_optimus_1 import h_optimus_1
-
-            extractor = h_optimus_1()
-
         case ExtractorName.GIGAPATH:
             from stamp.preprocessing.extractor.gigapath import gigapath
 
             extractor = gigapath()
-
-        case ExtractorName.MUSK:
-            from stamp.preprocessing.extractor.musk import musk
-
-            extractor = musk()
-
-        case ExtractorName.MSTAR:
-            from stamp.preprocessing.extractor.mstar import mstar
-
-            extractor = mstar()
-
-        case ExtractorName.PLIP:
-            from stamp.preprocessing.extractor.plip import plip
-
-            extractor = plip()
-
-        case ExtractorName.KEEP:
-            from stamp.preprocessing.extractor.keep import keep
-
-            extractor = keep()
-
-        case ExtractorName.TICON:
-            from stamp.preprocessing.extractor.ticon import ticon
-
-            extractor = ticon()
-
-        case ExtractorName.EMPTY:
-            from stamp.preprocessing.extractor.empty import empty
-
-            extractor = empty()
 
         case ExtractorName.RESNET50:
             from stamp.preprocessing.extractor.resnet50 import resnet50

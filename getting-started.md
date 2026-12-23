@@ -48,7 +48,6 @@ which in turn allows us to efficiently train machine learning models with them.
 Stamp currently supports the following feature extractors:
   - [ctranspath][ctranspath]
   - [chief_ctranspath][chief_ctranspath]
-  - [DinoBloom][dinobloom]
   - [CONCH][conch]
   - [CONCHv1.5][conch1_5]
   - [UNI][uni]
@@ -56,14 +55,6 @@ Stamp currently supports the following feature extractors:
   - [Virchow][virchow]
   - [Virchow2][virchow2]
   - [Gigapath][gigapath]
-  - [H-optimus-0][h_optimus_0]
-  - [H-optimus-1][h_optimus_1]
-  - [mSTAR][mstar]
-  - [MUSK][musk]
-  - [PLIP][plip]
-  - [KEEP][keep]
-  - [TICON][ticon]
-  - [RedDino][reddino]
 
 
 As some of the above require you to request access to the model on huggingface,
@@ -145,7 +136,6 @@ meaning ignored that it was ignored during feature extraction.
 > ```
 
 [ctranspath]: https://www.sciencedirect.com/science/article/abs/pii/S1361841522002043 "Transformer-based unsupervised contrastive learning for histopathological image classification"
-[dinobloom]: https://github.com/marrlab/DinoBloom "DinoBloom: A Foundation Model for Generalizable Cell Embeddings in Hematology"
 [uni]: https://www.nature.com/articles/s41591-024-02857-3 "Towards a general-purpose foundation model for computational pathology"
 [uni2]: https://huggingface.co/MahmoodLab/UNI2-h
 [conch]: https://www.nature.com/articles/s41591-024-02856-4 "A visual-language foundation model for computational pathology"
@@ -154,19 +144,11 @@ meaning ignored that it was ignored during feature extraction.
 [virchow2]: https://huggingface.co/paige-ai/Virchow2
 [chief_ctranspath]: https://github.com/hms-dbmi/CHIEF
 [gigapath]: https://huggingface.co/prov-gigapath/prov-gigapath
-[h_optimus_0]: https://huggingface.co/bioptimus/H-optimus-0
-[h_optimus_1]: https://huggingface.co/bioptimus/H-optimus-1
-[mstar]: https://huggingface.co/Wangyh/mSTAR
-[musk]: https://huggingface.co/xiangjx/musk
-[plip]: https://github.com/PathologyFoundation/plip
-[keep]: https://loiesun.github.io/keep/ "A Knowledge-enhanced Pathology Vision-language Foundation Model for Cancer Diagnosis"
 [TITAN]: https://huggingface.co/MahmoodLab/TITAN
 [COBRA2]: https://huggingface.co/KatherLab/COBRA
 [EAGLE]: https://github.com/KatherLab/EAGLE
 [MADELEINE]: https://huggingface.co/MahmoodLab/madeleine
 [PRISM]: https://huggingface.co/paige-ai/Prism
-[TICON]: https://cvlab-stonybrook.github.io/TICON/ "TICON: A Slide-Level Tile Contextualizer for Histopathology Representation Learning"
-[reddino]: https://github.com/Snarci/RedDino "RedDino: A Foundation Model for Red Blood Cell Analysis"
 
 
 

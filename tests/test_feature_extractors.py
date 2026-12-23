@@ -1,3 +1,4 @@
+import importlib
 import os
 from pathlib import Path
 
@@ -9,6 +10,45 @@ from huggingface_hub.errors import GatedRepoError
 
 from stamp.preprocessing import ExtractorName, Microns, TilePixels, extract_
 from stamp.utils.cache import download_file
+
+
+def test_every_extractor_can_be_chosen(
+    tmp_path: Path, extractor: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`extract_` finds the code of every `ExtractorName`. Loads no model."""
+
+    class Reached(Exception):
+        pass
+
+    def factory():
+        raise Reached
+
+    name = extractor.replace("-", "_")
+    try:
+        module = importlib.import_module(f"stamp.preprocessing.extractor.{name}")
+    except ModuleNotFoundError as error:
+        if "stamp.preprocessing" in str(error):
+            raise
+        pytest.skip(f"dependencies for {extractor} not installed")
+    assert callable(getattr(module, name))
+    monkeypatch.setattr(module, name, factory)
+    with pytest.raises(Reached):
+        extract_(
+            wsi_dir=tmp_path,
+            output_dir=tmp_path / "output",
+            wsi_list=None,
+            extractor=ExtractorName(extractor),
+            cache_dir=None,
+            cache_tiles_ext="png",
+            tile_size_px=TilePixels(224),
+            tile_size_um=Microns(256.0),
+            max_workers=1,
+            brightness_cutoff=224,
+            canny_cutoff=0.02,
+            device="cpu",
+            default_slide_mpp=None,
+            generate_hash=True,
+        )
 
 
 @pytest.mark.slow
@@ -33,10 +73,6 @@ def test_if_feature_extraction_crashes(*, tmp_path: Path, extractor: str) -> Non
         AssertionError: If the extracted features file is empty.
     """
     extractor = ExtractorName(extractor)
-    if extractor == ExtractorName.DINO_BLOOM and not torch.cuda.is_available():
-        pytest.skip(
-            "Skipping test for ExtractorName.DINO_BLOOM as CUDA is not available"
-        )
 
     example_slide_path = download_file(
         url="https://github.com/KatherLab/STAMP/releases/download/2.0.0.dev14/TCGA-G4-6625-01Z-00-DX1.0fa26667-2581-4f96-a891-d78dbc3299b4.svs",

@@ -12,7 +12,7 @@ if multiprocessing.get_start_method(allow_none=True) != "spawn":
 
 
 # This lets you choose which extractors to run on pytest. Useful for the
-# CI pipeline as extractors like MUSK take an eternity on CPU.
+# CI pipeline as large extractors take an eternity on CPU.
 def pytest_addoption(parser):
     parser.addoption(
         "--extractor",
