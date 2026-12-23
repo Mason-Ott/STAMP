@@ -1,0 +1,104 @@
+# tile-quality-config.yaml with tiles of 448 px, the size conch1_5 takes; everything else is the same.
+# The rules still look at 224 px (see src/stamp/preprocessing/README.md, 'Tile size').
+# tall_s0_raw plus masking of everything that is not tissue (see src/stamp/preprocessing/README.md, 'Mask or drop').
+# Pen ink, black fibres and lines are masked (pen_mask). A tile is dropped for two reasons only, before sampling: less than 25% of it
+# is tissue after masking (min_tissue_after_masking), or it is blurred (tile_quality.min_texture). Sampling here is 1024 random tiles per patient (set enabled: false for all tiles).
+preprocessing:
+  output_dir: /csse/research/cancerimages/CRC_Dataset/patient_pipeline
+  wsi_dir: /csse/research/cancerimages/CRC_Dataset/wsis
+  wsi_list: null
+  cache_dir: /csse/research/cancerimages/CRC_Dataset/wsis/conch_cache
+  cache_tiles_ext: jpg
+  tile_size_um: 256.0
+  tile_size_px: 448
+  extractor: conch1_5
+  max_workers: 8
+  device: cuda
+  generate_hash: true
+  save_visualisations: true
+  visualisation_max_dimension: 4000
+  default_slide_mpp: null
+  brightness_cutoff: 240
+  canny_cutoff: 0.02
+pipeline:
+  experiment: preprocessing_tests
+  run: tall_s0_masked_448
+  clinical_table: /csse/research/cancerimages/CRC_Dataset/patient_pipeline/preprocessing_tests/clinical_table.csv
+  columns:
+    patient_id:
+    - patient_id
+    - Patient
+    slide_id:
+    - slide_id
+    - StudyID/SlideID
+    label:
+    - label
+    - isLNM
+    hospital:
+    - hospital
+  order: sample_then_extract
+  sampling:
+    enabled: true
+    strategy: random
+    n_tiles: 1024
+    redistribute: true
+    pad_mode: none
+    seed: 0
+    background_cutoff: 220
+    spatial_cell_tiles: 8
+    color_clusters: 9
+  filters:
+    pen: null
+    pen_dilation: 0
+    pen_grow: null
+    min_tissue: null
+    min_he_fraction: null
+    min_tissue_after_masking: 0.25
+    background_cutoff: 220
+    mask_background: false
+    mask_hole_px: 200
+    mask_outer_only: false
+    stain_tissue_only: false
+    pen_mask:
+      colour: true
+      cell_um: 12.0
+      dilation_cells: 4
+      black: true
+      black_cutoff: 55
+      black_max_chroma: 30
+      black_share: 0.3
+      black_dilation_px: 2
+      blue_teal: true
+      black_lines: true
+    tile_quality:
+      min_texture: 1.7
+      max_black: null
+      max_flat: null
+      min_white_point: null
+      red_wash: false
+      black_line: false
+      max_blue_ink: null
+    max_white: null
+  stain:
+    method: macenko
+    reference: /csse/research/cancerimages/CRC_Dataset/patient_pipeline/preprocessing_tests/stain_reference_LNM_A0114.png
+    scope: slide
+    slide_tiles: 250
+    rbc: raw
+    rbc_min_px: 15
+    rbc_reference: null
+  slide_feat_dir: null
+  encoder: null
+  encoding:
+    chunk_size: null
+    seed: 0
+    slide_aggregation: null
+    max_slides: null
+  encoder_device: null
+  batch_size: 64
+  precision: half
+  num_workers: 4
+  allow_missing_slides: false
+  keep_intermediates: true
+  drop_edge_tiles: true
+  virtual_gap_tiles: 1

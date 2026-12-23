@@ -23,6 +23,7 @@ from stamp.preprocessing.data.bags import Bag, SamplingSummary, read_bag, write_
 from stamp.preprocessing.data.clinical import Patient
 from stamp.preprocessing.pipeline.config import SamplingConfig, SamplingStrategy
 from stamp.preprocessing.slides.overview import save_patient_overview
+from stamp.preprocessing.slides.rules_size import rules_copy
 from stamp.preprocessing.slides.tile_cache import TileReader
 from stamp.preprocessing.steps.sampling_methods import (
     entropy,
@@ -77,7 +78,7 @@ def tissue_fractions(bag: Bag, rows: Rows, cutoff: int) -> npt.NDArray[np.float6
     try:
         return np.array(
             [
-                tissue_fraction(reader.read(slide.cache_file, (x, y)), cutoff)
+                tissue_fraction(rules_copy(reader.read(slide.cache_file, (x, y))), cutoff)
                 for x, y in bag.coords_slide[rows].tolist()
             ]
         )

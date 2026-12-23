@@ -34,6 +34,7 @@ from stamp.preprocessing.slides.filters import (
 )
 from stamp.preprocessing.slides.pen_mask import ink_mask, slide_pen_mask
 from stamp.preprocessing.slides.tile_cache import TileReader
+from stamp.preprocessing.slides.rules_size import rules_copy
 from stamp.preprocessing.slides.tile_quality import measure, reason as quality_reason
 from stamp.preprocessing.steps.sample import tissue_fraction
 
@@ -104,7 +105,7 @@ def filter_bag(
     reader = TileReader()
     try:
         for x, y in bag.coords_slide.tolist():
-            tile = reader.read(slide.cache_file, (x, y))
+            tile = rules_copy(reader.read(slide.cache_file, (x, y)))
             measures: dict[str, float] = {}
             ink = slide_ink and slide_ink.for_tile((x, y), tile.width)
             reason = classify(tile, filters, measures, ink)
@@ -244,7 +245,7 @@ def tissue_after_masking(
     tile: Image.Image, filters: FiltersConfig, slide_ink: np.ndarray | None = None
 ) -> float:
     """Share of the tile's pixels that are neither glass nor masked by `pen_mask`."""
-    tile = tile.convert("RGB")
+    tile = rules_copy(tile).convert("RGB")
     glass = background_mask(
         tile, filters.background_cutoff, filters.mask_hole_px, filters.mask_outer_only
     )
@@ -260,7 +261,9 @@ def classify(
 ) -> str | None:
     """Why `filters` remove `tile`, or None if it stays. If given, `measures` is filled
     with the measurements of `min_tissue_after_masking` and `tile_quality` (when that
-    filter is on and was reached). `slide_ink`: the slide's colour ink in this tile."""
+    filter is on and was reached). `slide_ink`: the slide's colour ink in this tile, at
+    the size of `rules_copy`."""
+    tile = rules_copy(tile)
     if (
         filters.pen is not None
         and (

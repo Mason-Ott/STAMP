@@ -18,7 +18,8 @@ Per slide, in `<out-dir>/<slide file name without extension>/`:
   manifest.json  slide size, tile size, tiles per status, the settings used
   tiles.csv      one row per tile of the whole grid (columns below)
   final.zip      <col>_<row>.jpg: the tile as the model gets it (masked, normalised)
-  masks.zip      <col>_<row>.png: 8-bit, 1 = ink, 2 = red blood cells, 4 = glass (added up)
+  masks.zip      <col>_<row>.png: 8-bit, 1 = ink, 2 = red blood cells, 4 = glass (added up),
+                 at most 224 px, the size the rules look at (see slides/rules_size.py)
   overview.png   the final tiles as one small picture (white where there is none)
 
 tiles.csv: col, row, x, y (top-left, full-resolution px), status, then for tiles with an
@@ -61,6 +62,7 @@ from stamp.preprocessing.pipeline.plan import extraction_settings
 from stamp.preprocessing.slides.filters import background_mask, rbc_pixels
 from stamp.preprocessing.slides.geometry import raster_order, tiles_inside_slide
 from stamp.preprocessing.slides.pen_mask import ink_mask, slide_pen_mask
+from stamp.preprocessing.slides.rules_size import enlarge, rules_copy, rules_px
 from stamp.preprocessing.slides.tile_cache import (
     MAX_SUPERTILE_SIZE_SLIDE_PX,
     TileReader,
@@ -115,21 +117,23 @@ def _render(position: tuple[float, float]) -> tuple[dict, bytes, bytes, np.ndarr
     if "reader" not in _job:
         _job["reader"] = TileReader()
     raw = _job["reader"].read(cache, position).convert("RGB")
-    rgb = np.asarray(raw)
+    # The rules see at most RULES_PX; only the final tile has the model's size
+    small = rules_copy(raw)
+    rgb = np.asarray(small)
 
     colour_ink = None
     if _job["slide_ink"] is not None:
-        colour_ink = _job["slide_ink"].for_tile(position, size)
+        colour_ink = _job["slide_ink"].for_tile(position, rules_px(size))
     ink = ink_mask(rgb, settings.pen_mask, colour_ink)
     glass = background_mask(
-        raw, settings.background_cutoff, settings.mask_hole_px, settings.mask_outer_only
+        small, settings.background_cutoff, settings.mask_hole_px, settings.mask_outer_only
     )
     rbc = rbc_pixels(rgb, settings.rbc_min_px) & ~ink
     final, normalised = extract.prepare_tile(raw, _job["stain"], settings, colour_ink)
 
     out = np.asarray(final)
     seen = ~ink & ~(glass if settings.mask_background else np.zeros_like(glass))
-    change = np.abs(out.astype(np.int16) - rgb)[seen]
+    change = np.abs(out.astype(np.int16) - np.asarray(raw))[enlarge(seen, raw.size)]
     mask = (ink * INK + rbc * RBC + glass * GLASS).astype(np.uint8)
     jpg, png = io.BytesIO(), io.BytesIO()
     final.save(jpg, "JPEG", quality=90)
@@ -142,10 +146,10 @@ def _render(position: tuple[float, float]) -> tuple[dict, bytes, bytes, np.ndarr
         "normalised": int(normalised and _job["stain"] is not None),
         "colour_change": change.mean() if change.size else 0.0,
     }
-    row |= _tissue_by_cutoff(raw, ink)
+    row |= _tissue_by_cutoff(small, ink)
     reason = None
     if _job["quality"] is not None:
-        reason = quality_reason(measure(raw), _job["quality"])
+        reason = quality_reason(measure(small), _job["quality"])
     if (
         reason is None
         and settings.max_white is not None
@@ -153,8 +157,8 @@ def _render(position: tuple[float, float]) -> tuple[dict, bytes, bytes, np.ndarr
     ):
         reason = WHITE
     row["otherwise"] = reason
-    small = np.asarray(final.resize((OVERVIEW_PX, OVERVIEW_PX), Image.BOX))
-    return row, jpg.getvalue(), png.getvalue(), small
+    thumbnail = np.asarray(final.resize((OVERVIEW_PX, OVERVIEW_PX), Image.BOX))
+    return row, jpg.getvalue(), png.getvalue(), thumbnail
 
 
 def export(
