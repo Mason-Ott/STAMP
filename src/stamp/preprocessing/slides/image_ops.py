@@ -64,6 +64,18 @@ def open_square(mask: Mask) -> Mask:
     return cv2.dilate(eroded, _SQUARE, anchor=(0, 0)).view(bool)
 
 
+def close_disk(mask: Mask, width: int) -> Mask:
+    """`mask` with every gap narrower than `width` pixels between its parts filled:
+    a closing with a disk of that width. Pixels of `mask` always stay, and the edge of
+    the image is not taken as a gap."""
+    if width < 2 or not mask.any():
+        return mask
+    disk = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (width, width))
+    padded = np.pad(_bytes(mask), width)
+    closed = cv2.morphologyEx(padded, cv2.MORPH_CLOSE, disk)
+    return closed[width:-width, width:-width].view(bool) | mask
+
+
 def parts(
     mask: Mask, diagonal: bool = False
 ) -> tuple[npt.NDArray[np.int32], npt.NDArray[np.int32]]:

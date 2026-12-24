@@ -14,7 +14,7 @@ from PIL import Image
 from pydantic import BaseModel, ConfigDict
 from scipy import ndimage
 
-from stamp.preprocessing.slides.image_ops import at_least, hsv, open_square
+from stamp.preprocessing.slides.image_ops import at_least, close_disk, hsv, open_square
 
 PenKind = Literal["black pen", "blue pen", "green pen", "red pen"]
 PEN_KINDS: tuple[PenKind, ...] = get_args(PenKind)
@@ -323,10 +323,13 @@ def he_fraction(tile: Image.Image) -> float:
     return float(he_pixels(tile).mean())
 
 
-def rbc_pixels(tile: Image.Image | np.ndarray, min_px: int = 0) -> np.ndarray:
+def rbc_pixels(
+    tile: Image.Image | np.ndarray, min_px: int = 0, fill_px: int = 0
+) -> np.ndarray:
     """Boolean (h, w): saturated red pixels, i.e. red blood cells (eosin is pinker
     and paler). Specks thinner than 2 pixels are removed, and so are spots of fewer
-    than `min_px` touching pixels (also diagonally)."""
+    than `min_px` touching pixels (also diagonally). Then gaps narrower than
+    `fill_px` pixels between the spots left are filled, so packed cells make one area."""
     rgb = np.asarray(tile.convert("RGB") if isinstance(tile, Image.Image) else tile)
     hue, sat, val = hsv(rgb)
     red = (
@@ -338,4 +341,6 @@ def rbc_pixels(tile: Image.Image | np.ndarray, min_px: int = 0) -> np.ndarray:
     if not red.any():
         return red
     red = open_square(red)
-    return at_least(red, min_px, diagonal=True) if min_px > 1 else red
+    if min_px > 1:
+        red = at_least(red, min_px, diagonal=True)
+    return close_disk(red, fill_px)

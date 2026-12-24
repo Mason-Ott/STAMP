@@ -128,7 +128,7 @@ def _render(position: tuple[float, float]) -> tuple[dict, bytes, bytes, np.ndarr
     glass = background_mask(
         small, settings.background_cutoff, settings.mask_hole_px, settings.mask_outer_only
     )
-    rbc = rbc_pixels(rgb, settings.rbc_min_px) & ~ink
+    rbc = rbc_pixels(rgb, settings.rbc_min_px, settings.rbc_fill_px) & ~ink
     final, normalised = extract.prepare_tile(raw, _job["stain"], settings, colour_ink)
 
     out = np.asarray(final)

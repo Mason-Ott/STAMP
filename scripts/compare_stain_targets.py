@@ -81,9 +81,10 @@ def _start(config: Path, conditions: list[str]) -> None:
                 stain_reference=Path(how),
                 rbc=rest[0],
                 rbc_min_px=0 if rest[0] == "include" else base.rbc_min_px,
+                rbc_fill_px=0 if rest[0] == "include" else base.rbc_fill_px,
             )
         parsed[name] = (settings, _normaliser(settings))
-    include_settings = dataclasses.replace(base, rbc="include", rbc_min_px=0)
+    include_settings = dataclasses.replace(base, rbc="include", rbc_min_px=0, rbc_fill_px=0)
     _W.update(pre=pre, base=base, conditions=parsed, include=include_settings)
 
 

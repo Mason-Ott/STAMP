@@ -367,6 +367,14 @@ class StainConfig(BaseModel):
     of nuclei can be red enough too. 0: off. A red blood cell of 7 um is about 30 pixels
     in a 224 px tile of 256 um."""
 
+    rbc_fill_px: int = Field(default=0, ge=0)
+    """rbc other than include: gaps narrower than this many pixels between red spots
+    (in the tile as the rules see it, at most 224 px) count as red blood cells too, so
+    a vessel packed with cells becomes one area instead of many specks. Applied after
+    `rbc_min_px`. 0: off. A red blood cell is about 6 px across in a 224 px tile of
+    256 um; 3 to 5 fills the gaps between packed cells. Red tissue that is already
+    taken for blood grows too."""
+
     rbc_reference: Path | None = None
     """rbc: normalise only: image whose red blood cell pixels are the target
     colour. Defaults to `reference`, which then needs enough of them (e.g. a mosaic
@@ -396,6 +404,8 @@ class StainConfig(BaseModel):
             raise ValueError("stain.rbc needs stain.scope: slide")
         if self.rbc_min_px and self.rbc == "include":
             raise ValueError("stain.rbc_min_px needs stain.rbc other than include")
+        if self.rbc_fill_px and self.rbc == "include":
+            raise ValueError("stain.rbc_fill_px needs stain.rbc other than include")
         if self.rbc_reference is not None:
             if self.rbc != "normalise":
                 raise ValueError("stain.rbc_reference needs stain.rbc: normalise")

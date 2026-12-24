@@ -67,6 +67,32 @@ def test_rbc_min_px_only_counts_as_a_change_when_set():
     assert _stain_identity({**base, "rbc_min_px": 15}, None) != old
 
 
+def test_rbc_fill_px_fills_gaps_between_cells_but_not_wider_ones():
+    tile = np.array(solid((220, 130, 170)))
+    for x in (10, 18, 26):  # cells of 6 x 6 px, 2 px apart
+        tile[10:16, x:x + 6] = (190, 30, 30)
+    tile[10:16, 60:66] = (190, 30, 30)  # 28 px further on
+    plain = rbc_pixels(tile, 15)
+    filled = rbc_pixels(tile, 15, fill_px=5)
+    assert (filled >= plain).all()  # nothing found is lost
+    # the gaps between the packed cells are filled, but for a notch at the outer edge
+    assert filled[11:15, 10:32].all()
+    assert not filled[10:16, 40:58].any()  # the wide gap is not
+    assert not filled[:5].any() and not filled[20:].any()  # it doesn't spread outwards
+    assert (rbc_pixels(tile, 15, fill_px=0) == plain).all()
+    # a cell at the edge of the tile stays whole
+    edge = np.array(solid((220, 130, 170)))
+    edge[0:6, 0:6] = (190, 30, 30)
+    assert rbc_pixels(edge, 15, fill_px=5)[0:6, 0:6].all()
+
+
+def test_rbc_fill_px_only_counts_as_a_change_when_set():
+    base = {"method": "macenko", "reference": "r", "scope": "slide", "rbc": "raw"}
+    old = _stain_identity(base, None)
+    assert _stain_identity({**base, "rbc_fill_px": 0}, None) == old
+    assert _stain_identity({**base, "rbc_fill_px": 5}, None) != old
+
+
 def slide_fit(rbc, with_blood=True):
     tiles = [(np.asarray(stained(OTHER_HEMATOXYLIN, OTHER_EOSIN, seed=s)), np.zeros((64, 64), bool)) for s in range(6)]
     if with_blood:

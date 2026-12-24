@@ -346,6 +346,8 @@ def _stain_scope_text(cfg: PipelineConfig) -> str:
     )
     if cfg.stain.rbc_min_px:
         text += f" (spots of at least {cfg.stain.rbc_min_px} px)"
+    if cfg.stain.rbc_fill_px:
+        text += f", gaps under {cfg.stain.rbc_fill_px} px between them filled"
     if cfg.stain.rbc == "normalise":
         text += f" matched to {cfg.stain.rbc_reference or cfg.stain.reference}"
     return text

@@ -60,7 +60,9 @@ def load_config(path: Path):
     if stain.get("method") != "macenko" or stain.get("scope") != "slide":
         raise SystemExit("the config needs stain: {method: macenko, scope: slide}")
     stain["rbc"] = "include"
-    stain.pop("rbc_min_px", None)  # only means something for red blood cells left out
+    # only mean something for red blood cells left out
+    stain.pop("rbc_min_px", None)
+    stain.pop("rbc_fill_px", None)
     return PreprocessingConfig(**config["preprocessing"]), PipelineConfig(**config["pipeline"])
 
 

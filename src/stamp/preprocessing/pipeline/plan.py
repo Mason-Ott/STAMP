@@ -383,6 +383,7 @@ def extraction_settings(
         stain_slide_tiles=cfg.stain.slide_tiles,
         rbc=cfg.stain.rbc,
         rbc_min_px=cfg.stain.rbc_min_px,
+        rbc_fill_px=cfg.stain.rbc_fill_px,
         rbc_reference=cfg.stain.rbc_reference or cfg.stain.reference,
         mask_background=cfg.filters.mask_background,
         background_cutoff=cfg.filters.background_cutoff,
@@ -627,8 +628,9 @@ def _stain_identity(
         for key in ("scope", "slide_tiles", "rbc", "rbc_reference"):
             identity[key] = stain.get(key)
         # only when set, so runs recorded before it existed still match
-        if stain.get("rbc_min_px"):
-            identity["rbc_min_px"] = stain["rbc_min_px"]
+        for key in ("rbc_min_px", "rbc_fill_px"):
+            if stain.get(key):
+                identity[key] = stain[key]
         # which pixels count as glass decides what the slide's stain is fitted on
         for key, default in (("background_cutoff", 220), ("mask_hole_px", 200)):
             identity[key] = (filters or {}).get(key, default)

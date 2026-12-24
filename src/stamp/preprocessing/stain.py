@@ -290,7 +290,8 @@ class SlideMacenko:
     "include" (no special handling), "exclude_fit" (left out of the stain estimate,
     still recoloured), "raw" (left out and left unchanged), "normalise" (left out
     and recoloured by matching their colour to `rbc_target`). Red spots of fewer than
-    `rbc_min_px` pixels are treated as tissue."""
+    `rbc_min_px` pixels are treated as tissue, and gaps narrower than `rbc_fill_px`
+    between the rest as blood."""
 
     def __init__(
         self,
@@ -300,6 +301,7 @@ class SlideMacenko:
         slide_rbc_pixels: np.ndarray | None = None,
         rbc_target: RbcColour | None = None,
         rbc_min_px: int = 0,
+        rbc_fill_px: int = 0,
     ) -> None:
         import torch
 
@@ -319,6 +321,7 @@ class SlideMacenko:
         ).astype(np.float32)
         self.rbc = rbc
         self.rbc_min_px = rbc_min_px
+        self.rbc_fill_px = rbc_fill_px
         self.rbc_map: tuple[RbcColour, RbcColour] | None = None
         if (
             rbc == "normalise"
@@ -341,7 +344,9 @@ class SlideMacenko:
         blood = np.zeros_like(mask)
         if self.rbc in ("raw", "normalise"):
             small = rules_copy(tile)
-            blood = enlarge(rbc_pixels(small, self.rbc_min_px), tile.size) & mask
+            blood = enlarge(
+                rbc_pixels(small, self.rbc_min_px, self.rbc_fill_px), tile.size
+            ) & mask
             mask &= ~blood
         if mask.sum() == 0 and not blood.any():
             raise StainFailure("no pixels to normalise")
@@ -358,7 +363,7 @@ class SlideMacenko:
 
 
 def collect_slide_pixels(
-    tiles, rbc: str, rbc_min_px: int = 0
+    tiles, rbc: str, rbc_min_px: int = 0, rbc_fill_px: int = 0
 ) -> tuple[np.ndarray, np.ndarray | None]:
     """Pixels to estimate a slide's stain from. `tiles` yields (rgb, unusable),
     `unusable` marking glass, ink etc. Returns the H&E-coloured tissue pixels
@@ -368,7 +373,7 @@ def collect_slide_pixels(
     rng = np.random.default_rng(0)
     tissue, blood = [], []
     for rgb, unusable in tiles:
-        red = rbc_pixels(rgb, rbc_min_px) & ~unusable
+        red = rbc_pixels(rgb, rbc_min_px, rbc_fill_px) & ~unusable
         usable = he_pixels(rgb) & ~unusable
         if rbc != "include":
             usable &= ~red
