@@ -54,9 +54,9 @@ from stamp.preprocessing.slides.ink_model import (
     save_ink_model,
     to_input,
 )
+from stamp.preprocessing.slides.review_marks import NOT_TISSUE, gathered, not_tissue
 
 INK, GLASS = 1, 4  # bits in the review's masks
-MASKED = 1  # value in the corrected marks
 CORRECTIONS_FORMAT = 1
 JUDGED = ("kept", "too little tissue")
 EDGE_PX = 2
@@ -73,6 +73,8 @@ class Tiles:
     """slide, column, row"""
     raw: np.ndarray
     truth: np.ndarray
+    kinds: np.ndarray
+    """The marks as drawn: which kind of not tissue, see `review_marks`."""
     rules: np.ndarray
     glass: np.ndarray
     judged: np.ndarray
@@ -147,7 +149,8 @@ def read_slide(
                 {
                     "name": (name, int(tile["col"]), int(tile["row"])),
                     "raw": np.asarray(Image.open(jpg)),
-                    "truth": marks == MASKED,
+                    "truth": not_tissue(marks),
+                    "kinds": marks,
                     "rules": (bits & INK) > 0,
                     "glass": (bits & GLASS) > 0,
                     "judged": least is not None and tile["status"] in JUDGED,
@@ -199,7 +202,10 @@ def read_tiles(
     stack = lambda key: np.stack([t[key] for t in found])  # noqa: E731
     return Tiles(
         names=[t["name"] for t in found],
-        **{k: stack(k) for k in ("raw", "truth", "rules", "glass", "judged", "least")},
+        **{
+            k: stack(k)
+            for k in ("raw", "truth", "kinds", "rules", "glass", "judged", "least")
+        },
         patient=np.array([patients.get(s, s) for s in slides]),
         hospital=np.array([hospitals.get(s, "") for s in slides]),
     )
@@ -386,6 +392,16 @@ def compare(title: str, tiles: Tiles, marks: np.ndarray, per: np.ndarray) -> lis
             else f"{'no marks':>15}{'':>8}"
         )
         lines.append(f"{value:<18}{use.sum():>6}{missed}{a[1]:>20.2%}{b[1]:>8.2%}")
+    painted = {name: tiles.kinds == value for name, value in NOT_TISSUE.items()}
+    if any(there.any() for name, there in painted.items() if name != "other"):
+        lines += ["", f"{'Missed, by kind':<18}{'tiles':>6}{'rules':>15}{'model':>8}"]
+        for name, there in painted.items():
+            if there.any():
+                lines.append(
+                    f"{name:<18}{there.any((1, 2)).sum():>6}"
+                    f"{(there & ~tiles.rules).sum() / there.sum():>15.1%}"
+                    f"{(there & ~marks).sum() / there.sum():>8.1%}"
+                )
     return [*lines, ""]
 
 
@@ -421,7 +437,7 @@ def main() -> None:
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--reviews", type=Path, default=Path.home() / "tile-reviews")
     parser.add_argument(
-        "--corrections", type=Path, help="default: <reviews>/corrections"
+        "--corrections", type=Path, help="default: the marks in <reviews>"
     )
     parser.add_argument("--wsi-dir", type=Path, help="default: the config's")
     parser.add_argument("--folds", type=int, default=5)
@@ -448,13 +464,14 @@ def main() -> None:
     if table.is_file():
         clinical = (table, ClinicalColumns(**(pipeline.get("columns") or {})))
     notes: list[str] = []
-    tiles = read_tiles(
-        args.reviews,
-        args.corrections or args.reviews / "corrections",
-        args.wsi_dir or Path(config["preprocessing"]["wsi_dir"]),
-        clinical,
-        notes,
-    )
+    with gathered(args.reviews, args.corrections) as (reviews, corrections):
+        tiles = read_tiles(
+            reviews,
+            corrections,
+            args.wsi_dir or Path(config["preprocessing"]["wsi_dir"]),
+            clinical,
+            notes,
+        )
     with_marks = np.unique(tiles.patient[tiles.has_marks])
     print(
         f"{len(tiles.names)} checked tiles of {len(np.unique(tiles.patient))} patients; "

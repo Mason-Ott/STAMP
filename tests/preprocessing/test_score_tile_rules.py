@@ -148,3 +148,31 @@ def test_other_grid_is_skipped(tmp_path, change) -> None:
     manifest = tmp_path / "S" / "manifest.json"
     manifest.write_text(json.dumps({**SIZE, "filters": {}, **change}))
     assert "skipped, its review has another size or tile grid" in _run(tmp_path)
+
+
+@pytest.mark.parametrize("zipped", [False, True])
+def test_kinds_of_not_tissue(tmp_path, zipped) -> None:
+    """Every kind counts as not tissue, in both of QuPath's layouts."""
+    _write(tmp_path, ["kept"], [(0, "kept", 1)], {0: 10})
+    marks = np.zeros((10, 10), np.uint8)
+    marks[0], marks[1], marks[2], marks[3:8] = 3, 4, 5, 1  # 2 rows of tissue are left
+    folder, review = tmp_path / "corrections" / "S", tmp_path / "S"
+    Image.fromarray(marks).save(folder / "0_0.png")
+    if zipped:
+        with ZipFile(review / "my-work.zip", "w") as file:
+            for path in folder.iterdir():
+                file.write(path, path.name)
+                path.unlink()
+        folder.rmdir()
+        with ZipFile(review / "tiling.zip", "w") as file:
+            for name in ("manifest.json", "tiles.csv"):
+                file.write(review / name, name)
+                (review / name).unlink()
+            with ZipFile(review / "masks.zip") as masks:
+                file.writestr("masks/0_0.png", masks.read("0_0.png"))
+            (review / "masks.zip").unlink()
+    report = _run(tmp_path)
+    assert "kept, should be too little tissue" in report
+    assert "Not tissue: the rules miss 100.0% of it" in report
+    for kind in ("black pen", "coloured pen", "fold", "other"):
+        assert f"of it {kind}: the rules miss 100.0%" in report
