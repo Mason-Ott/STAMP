@@ -132,6 +132,7 @@ def test_scores():
         names=[("s", 0, 0), ("t", 0, 0)],
         raw=np.zeros((2, 32, 32, 3), np.uint8),
         truth=truth,
+        kinds=truth.astype(np.uint8),
         rules=rules,
         glass=glass,
         judged=np.array([True, True]),

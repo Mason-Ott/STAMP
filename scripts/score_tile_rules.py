@@ -30,8 +30,15 @@ from zipfile import ZipFile
 import numpy as np
 from PIL import Image
 
+from stamp.preprocessing.slides.review_marks import (
+    BLOOD,
+    NOT_TISSUE,
+    OTHER,
+    gathered,
+    not_tissue,
+)
+
 INK, RBC, GLASS = 1, 2, 4  # bits in the review's masks
-MASKED, BLOOD = 1, 2  # values in the corrected marks
 CORRECTIONS_FORMAT = 1
 KEPT, TOO_LITTLE = "kept", "too little tissue"
 
@@ -103,9 +110,7 @@ def read_slide(folder: Path, reviews: Path, notes: list[str]) -> tuple[list, lis
             """The rules' marks of a tile, and where its glass is."""
             with file.open(name) as stream:
                 found = np.asarray(Image.open(stream))
-            marks = np.where(
-                (found & bits) > 0, MASKED, np.where(found & RBC, BLOOD, 0)
-            )
+            marks = np.where((found & bits) > 0, OTHER, np.where(found & RBC, BLOOD, 0))
             return marks, (found & GLASS) > 0
 
         for key, path in marked.items():
@@ -116,19 +121,28 @@ def read_slide(folder: Path, reviews: Path, notes: list[str]) -> tuple[list, lis
             if truth.shape != found.shape:
                 notes.append(f"{folder.name} {path.stem}: marks skipped, other size")
                 continue
-            masks.append(
-                {
-                    kind: {
-                        "should": int((truth == value).sum()),
-                        "missed": int(((truth == value) & (found != value)).sum()),
-                        "others": int((truth != value).sum()),
-                        "extra": int(((found == value) & (truth != value)).sum()),
-                    }
-                    for kind, value in (("masked", MASKED), ("blood", BLOOD))
+            areas = {
+                "masked": (not_tissue(truth), found == OTHER),
+                "blood": (truth == BLOOD, found == BLOOD),
+            }
+            tile_masks = {
+                kind: {
+                    "should": int(should.sum()),
+                    "missed": int((should & ~marked_so).sum()),
+                    "others": int((~should).sum()),
+                    "extra": int((marked_so & ~should).sum()),
                 }
-            )
+                for kind, (should, marked_so) in areas.items()
+            }
+            # The rules don't say which kind they mask, so only what they miss of each
+            for kind, value in NOT_TISSUE.items():
+                tile_masks[kind] = {
+                    "should": int((truth == value).sum()),
+                    "missed": int(((truth == value) & (found != OTHER)).sum()),
+                }
+            masks.append(tile_masks)
             tile, drawn = tiles[key], sample.get(key)
-            tissue = float((~glass & (truth != MASKED)).mean())
+            tissue = float((~glass & ~not_tissue(truth)).mean())
             judged = least is not None and tile["status"] in (KEPT, TOO_LITTLE)
             rows.append(
                 {
@@ -235,6 +249,16 @@ def report(
             lines.append(
                 f"{name}: the rules wrongly mark {percent(total['extra'] / total['others'])} of the rest"
             )
+        if kind == "masked":
+            painted = {
+                k: sum((Counter(t[k]) for t in masks), Counter()) for k in NOT_TISSUE
+            }
+            if any(painted[k]["should"] for k in NOT_TISSUE if k != "other"):
+                for sort, total in painted.items():
+                    if total["should"]:
+                        lines.append(
+                            f"  of it {sort}: the rules miss {percent(total['missed'] / total['should'])}"
+                        )
     if masks:
         lines.append("You chose these tiles, so these aren't the rates over all tiles.")
     if notes:
@@ -248,18 +272,18 @@ def main() -> None:
     )
     parser.add_argument("--reviews", type=Path, default=Path.home() / "tile-reviews")
     parser.add_argument(
-        "--corrections", type=Path, help="default: <reviews>/corrections"
+        "--corrections", type=Path, help="default: the marks in <reviews>"
     )
     args = parser.parse_args()
-    corrections = args.corrections or args.reviews / "corrections"
     rows, masks, notes, unchecked = [], [], [], 0
-    for file in sorted(corrections.glob("*/corrections.json")):
-        slide_rows, slide_masks, left = read_slide(file.parent, args.reviews, notes)
-        rows += slide_rows
-        masks += slide_masks
-        unchecked += left
+    with gathered(args.reviews, args.corrections) as (reviews, corrections):
+        for file in sorted(corrections.glob("*/corrections.json")):
+            slide_rows, slide_masks, left = read_slide(file.parent, reviews, notes)
+            rows += slide_rows
+            masks += slide_masks
+            unchecked += left
     if not rows and not masks and not notes:
-        raise SystemExit(f"No corrections in {corrections} yet")
+        raise SystemExit(f"No corrections in {args.corrections or args.reviews} yet")
     text = report(rows, masks, unchecked, notes)
     out = args.reviews / "scores"
     out.mkdir(exist_ok=True)
